@@ -121,11 +121,11 @@
  
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -768,7 +768,6 @@ kernel_bootstrap_thread(void)
+@@ -767,7 +767,6 @@ kernel_bootstrap_thread(void)
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
  	extern void sweet_usb_log_start(void);
- 	sweet_usb_log_start();
  	sweet_wdt_start();
 -	sweet_fb_refresh_start();
+ 	sweet_usb_log_start();
  #endif
  
- 	/*
