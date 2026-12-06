@@ -1,0 +1,131 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -42,6 +42,7 @@
+ #include <IOKit/system.h>
+ #include <pexpert/pexpert.h>
+ #include <kern/clock.h>
++#include <machine/machine_routines.h>
+ #include <sys/proc.h>
+ 
+ enum {
+@@ -85,6 +86,8 @@
+ 	uint64_t      fPhys;
+ 	uint32_t      fWidth, fHeight, fRowBytes;
+ 	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
++	vm_offset_t   fDsi, fDsc, fMux, fSMux;
++	uint64_t      fPresentDeadline;
+ 	IOMemoryMap  *fMap;
+ 	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
+ 	IOLock       *fLock;            /* swaps and client list */
+@@ -123,6 +126,51 @@
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+ 
++static inline void
++mtk_fb_wr32(vm_offset_t base, uint32_t off, uint32_t value)
++{
++	*(volatile uint32_t *)(base + off) = value;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++static inline uint32_t
++mtk_fb_rd32(vm_offset_t base, uint32_t off)
++{
++	return *(volatile uint32_t *)(base + off);
++}
++
++static void
++mtk_fb_present(AppleCLCD *fb)
++{
++	uint64_t now = mach_absolute_time();
++	if (now < fb->fPresentDeadline)
++		return;
++	clock_interval_to_deadline(MTK_FB_PRESENT_US, NSEC_PER_USEC, &fb->fPresentDeadline);
++
++	uintptr_t clean = ml_static_ptovirt(fb->fPhys);
++	uint64_t bytes = (uint64_t)fb->fRowBytes * fb->fHeight;
++	for (uint64_t off = 0; off < bytes; off += 64)
++		__asm__ volatile("dc civac, %0" :: "r"(clean + off) : "memory");
++	__asm__ volatile("dsb sy" ::: "memory");
++
++	mtk_fb_wr32(fb->fDsi + 0x14, 0u);
++	mtk_fb_wr32(fb->fDsc + 0x200, mtk_fb_rd32(fb->fDsc + 0x200) | 1u);
++	mtk_fb_wr32(fb->fDsc + 0x00, mtk_fb_rd32(fb->fDsc + 0x00) | 1u);
++	mtk_fb_wr32(fb->fMux + 0x08, 0u);
++	mtk_fb_wr32(fb->fMux + 0x20, 0u);
++	mtk_fb_wr32(fb->fMux + 0x20, 1u);
++	mtk_fb_wr32(fb->fSMux + 0x08, 0u);
++	mtk_fb_wr32(fb->fSMux + 0x20, 0u);
++	mtk_fb_wr32(fb->fSMux + 0x20, 1u);
++	mtk_fb_wr32(fb->fDsi + 0x00, 0u);
++	mtk_fb_wr32(fb->fDsi + 0x00, 1u);
++	for (unsigned int i = 0; i < 8000000; i++) {
++		if ((mtk_fb_rd32(fb->fDsi + 0x0c) & 0x80000000u) == 0u)
++			return;
++	}
++	IOLog("MTK FB: DSI present timeout\n");
++}
++
+ bool
+ AppleCLCD::start(IOService *provider)
+ {
+@@ -144,8 +192,13 @@
+ 	fClients = OSArray::withCapacity(4);
+ 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
+ 	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
++	fDsi = ml_io_map(MTK_FB_DSI0, 0x1000);
++	fDsc = ml_io_map(MTK_FB_DSC0, 0x1000);
++	fMux = ml_io_map(MTK_FB_MUX0, 0x1000);
++	fSMux = ml_io_map(MTK_FB_SMUX0, 0x1000);
+ 	fWorkLoop = IOWorkLoop::workLoop();
+-	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL) {
++	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL ||
++	    fDsi == 0 || fDsc == 0 || fMux == 0 || fSMux == 0) {
+ 		IOLog("SWEET FB: setup failed\n");
+ 		OSSafeReleaseNULL(fSurface);    /* stays published: also held by the table */
+ 		OSSafeReleaseNULL(fWorkLoop);
+@@ -223,16 +276,15 @@
+ AppleCLCD::swap(const uint8_t *rec)
+ {
+ 	uint32_t mask = get32(rec, 0x104);
++	bool presented = false;
+ 
+ 	if (!fConsolePaused) {
+-		int quiet = 0;
+ 		fConsolePaused = true;
+-		if (PE_parse_boot_argn("sweetfb_noconsole", &quiet, sizeof(quiet)) && quiet != 0) {
+-			PE_Video video;
+-			PE_current_console(&video);
+-			PE_initialize_console(&video, kPEDisableScreen);
+-		}
++		PE_Video video;
++		PE_current_console(&video);
++		PE_initialize_console(&video, kPEDisableScreen);
+ 	}
++	IOLockLock(fLock);
+ 
+ 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+ 		uint32_t id = get32(rec, 0x54 + 4 * layer);
+@@ -293,8 +345,12 @@
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+ 				    (size_t)w * 4);
+ 			}
++			presented = true;
+ 		}
+ 		s->release();
++	if (presented)
++		mtk_fb_present(this);
++	IOLockUnlock(fLock);
+ 	}
+ }
+ 
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -730,7 +730,6 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_wdt_start();
+-	sweet_fb_refresh_start();
+ #endif
+ 
+ 	/*
