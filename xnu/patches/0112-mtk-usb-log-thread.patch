@@ -32,10 +32,10 @@ index 2c2d1ac..463132f 100644
  	}
 diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
 new file mode 100644
-index 0000000..05dc49d
+index 0000000..457ca1f
 --- /dev/null
 +++ b/osfmk/kern/sweet_usb_log.c
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,268 @@
 +#include <arm/machine_routines.h>
 +#include <arm/pmap.h>
 +#include <kern/clock.h>
@@ -84,6 +84,14 @@ index 0000000..05dc49d
 +static unsigned int sweet_usb_sent;
 +static int sweet_usb_init_done;
 +static int sweet_usb_tx_marked;
++static int sweet_usb_tx_steps;
++
++#define USTEP(c) do { \
++	if (!sweet_usb_tx_steps) { \
++		sweet_usb_tx_steps = 1; \
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', (c)), 0x5e9b0000u | (unsigned int)(c)); \
++	} \
++} while (0)
 +
 +static inline uint32_t
 +sweet_usb_rd(uint32_t off)
@@ -161,14 +169,20 @@ index 0000000..05dc49d
 +		sweet_usb_tx_buf[16u + i] = payload[i];
 +	}
 +
-+	if (sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE) {
-+		sweet_usb_wr(SWEET_USB_TXCSR(1), 4u);
-+		for (unsigned int i = 0; i < 200u &&
-+		    (sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE); i++) {
-+			sweet_usb_delay_us(10u);
-+		}
++	/* v256: the QMU may still hold the shim ring's consumer position, so
++	 * STOP unconditionally (not only when ACTIVE) before flushing the FIFO. */
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'A'), 1u);
++	sweet_usb_wr(SWEET_USB_TXCSR(1), 4u);
++	for (unsigned int i = 0; i < 200u &&
++	    (sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE); i++) {
++		sweet_usb_delay_us(10u);
 +	}
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'B'), sweet_usb_rd(SWEET_USB_TXCSR(1)));
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'C'), (unsigned int)ring_pa);
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'D'), (unsigned int)buf_pa);
 +	sweet_usb_wr(SWEET_USB_TXnCSR0(1), sweet_usb_rd(SWEET_USB_TXnCSR0(1)) | (1u << 20));
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'E'),
++	    sweet_usb_rd(SWEET_USB_TXnCSR0(1)));
 +	for (unsigned int i = 0; i < SWEET_USB_GPD_COUNT; i++) {
 +		sweet_usb_gpd_ring[i].dw0 = 0;
 +		sweet_usb_gpd_ring[i].buf = 0;
@@ -188,22 +202,33 @@ index 0000000..05dc49d
 +	/* v255: the QMU still points at the shim ring after handoff; re-point it. */
 +	sweet_usb_wr(SWEET_USB_TXSAR(1), (uint32_t)ring_pa);
 +	__asm__ volatile("dsb sy" ::: "memory");
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'F'),
++	    sweet_usb_rd(SWEET_USB_TXHIAR(1)));
 +	sweet_usb_wr(SWEET_USB_TXHIAR(1), (sweet_usb_rd(SWEET_USB_TXHIAR(1)) & ~0xfu) |
 +	    ((uint32_t)(ring_pa >> 32) & 0xfu));
 +	sweet_usb_wr(SWEET_USB_TXnCSR0(1), sweet_usb_rd(SWEET_USB_TXnCSR0(1)) | (1u << 29));
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'G'),
++	    sweet_usb_rd(SWEET_USB_TXnCSR0(1)));
 +	if (!(sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE)) {
 +		sweet_usb_wr(SWEET_USB_TXCSR(1), SWEET_USB_QMU_START);
 +	} else {
 +		sweet_usb_wr(SWEET_USB_TXCSR(1), 2u);
 +	}
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'H'),
++	    sweet_usb_rd(SWEET_USB_TXCSR(1)));
 +
 +	for (unsigned int i = 0; i < 4000u; i++) {
 +		sweet_usb_ivac(ring_va);
++		if (i == 0) {
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'I'), sweet_usb_gpd_ring[0].dw0);
++		}
 +		if ((sweet_usb_gpd_ring[0].dw0 & 1u) == 0) {
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'J'), i);
 +			return 0;
 +		}
 +		sweet_usb_delay_us(50u);
 +	}
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'K'), sweet_usb_gpd_ring[0].dw0);
 +	sweet_usb_wr(SWEET_USB_TXCSR(1), 4u);
 +	return -1;
 +}
