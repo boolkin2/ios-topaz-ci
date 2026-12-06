@@ -1,16 +1,20 @@
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 806dead..3d01ea0 100644
+index 806dead..6eafe85 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -42,6 +42,7 @@
+@@ -42,8 +42,11 @@
  #include <IOKit/system.h>
  #include <pexpert/pexpert.h>
  #include <kern/clock.h>
 +#include <machine/machine_routines.h>
  #include <sys/proc.h>
  
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
  enum {
-@@ -85,6 +86,8 @@ public:
+ 	kSweetFBGetLayerDefaultSurface  = 3,
+ 	kSweetFBSwapBegin               = 4,
+@@ -85,6 +88,8 @@ public:
  	uint64_t      fPhys;
  	uint32_t      fWidth, fHeight, fRowBytes;
  	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
@@ -19,7 +23,7 @@ index 806dead..3d01ea0 100644
  	IOMemoryMap  *fMap;
  	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
  	IOLock       *fLock;            /* swaps and client list */
-@@ -123,6 +126,57 @@ public:
+@@ -123,6 +128,57 @@ public:
  
  OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  
@@ -77,7 +81,7 @@ index 806dead..3d01ea0 100644
  bool
  AppleCLCD::start(IOService *provider)
  {
-@@ -144,8 +198,13 @@ AppleCLCD::start(IOService *provider)
+@@ -144,8 +200,13 @@ AppleCLCD::start(IOService *provider)
  	fClients = OSArray::withCapacity(4);
  	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
  	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
@@ -92,7 +96,7 @@ index 806dead..3d01ea0 100644
  		IOLog("SWEET FB: setup failed\n");
  		OSSafeReleaseNULL(fSurface);    /* stays published: also held by the table */
  		OSSafeReleaseNULL(fWorkLoop);
-@@ -223,16 +282,15 @@ void
+@@ -223,16 +284,15 @@ void
  AppleCLCD::swap(const uint8_t *rec)
  {
  	uint32_t mask = get32(rec, 0x104);
@@ -114,7 +118,7 @@ index 806dead..3d01ea0 100644
  
  	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
  		uint32_t id = get32(rec, 0x54 + 4 * layer);
-@@ -293,8 +351,12 @@ AppleCLCD::swap(const uint8_t *rec)
+@@ -293,8 +353,12 @@ AppleCLCD::swap(const uint8_t *rec)
  				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
  				    (size_t)w * 4);
  			}
