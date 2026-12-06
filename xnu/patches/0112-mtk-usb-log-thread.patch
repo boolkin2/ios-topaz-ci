@@ -11,35 +11,38 @@ index 9d98c50..5a38765 100644
  osfmk/kern/syscall_subr.c		standard
  osfmk/kern/syscall_sw.c		standard
 diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
-index 2c2d1ac..094a448 100644
+index 2c2d1ac..463132f 100644
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -765,8 +765,10 @@ kernel_bootstrap_thread(void)
- 	clock_service_create();
- 
- #if defined(ARM64_BOARD_CONFIG_SWEET)
-+	extern void sweet_usb_log_start(void);
- 	sweet_wdt_start();
- 	sweet_fb_refresh_start();
-+	sweet_usb_log_start();
- #endif
- 
- 	/*
+@@ -272,6 +272,7 @@ kernel_bootstrap_thread_log(const char *message)
+  * WDT resets into the Android fallback and the pmsg log (init heartbeats) can be
+  * read. For a permanent userspace boot this loop should run indefinitely. */
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern void sweet_usb_log_tick(void);
+ static void
+ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+@@ -282,6 +283,7 @@ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+ 	}
+ 	for (int i = 0; i < 90; i++) {
+ 		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
++		sweet_usb_log_tick();
+ 		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
+ 		clock_delay_until(deadline);
+ 	}
 diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
 new file mode 100644
-index 0000000..072ef26
+index 0000000..5b5970c
 --- /dev/null
 +++ b/osfmk/kern/sweet_usb_log.c
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,239 @@
 +#include <arm/machine_routines.h>
 +#include <arm/pmap.h>
 +#include <kern/clock.h>
-+#include <kern/thread.h>
 +#include <mach/clock_types.h>
 +
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +
-+void sweet_usb_log_start(void);
 +extern void sweet_late_mark(unsigned int tag, unsigned int val);
 +extern unsigned int sweet_pmsg_kva_live;
 +
@@ -49,39 +52,226 @@ index 0000000..072ef26
 +
 +#define SWEET_USB_MAC_PA       0x11201000UL
 +#define SWEET_USB_MAC_SIZE     0x1000UL
++#define SWEET_USB_CACHELINE    64U
++#define SWEET_USB_GPD_COUNT    8U
++#define SWEET_USB_TX_SIZE      2048U
++#define SWEET_USB_CHUNK        1400U
++#define SWEET_USB_FRAMES_TICK  14U
++#define SWEET_PMSG_KVA         0xFFFFFE0200130000UL
++#define SWEET_PMSG_SIZE        0x40000U
++#define SWEET_PMSG_DATA_OFF    12U
 +#define SWEET_PMSG_SIG         0x43474244U
++#define SWEET_XLOG_MAGIC       0x474f4c58U   /* 'XLOG' */
++
 +#define SWEET_USB_TXCSR(n)     (0x510u + ((n) - 1u) * 0x10u)
++#define SWEET_USB_TXCPR(n)     (0x518u + ((n) - 1u) * 0x10u)
++#define SWEET_USB_TXHIAR(n)    (0x480u + (n) * 4u)
 +#define SWEET_USB_TXnCSR0(n)   (0x110u + ((n) - 1u) * 0x10u)
++#define SWEET_USB_QMU_START    1u
++#define SWEET_USB_QMU_ACTIVE   (1u << 15)
 +
-+/* v253: synchronous one-shot probe, NO kernel thread. The v252 dump showed
-+ * the console dies mid-print ~1-2 s after the call-site and none of the
-+ * thread's markers appear, so the failure is either the third kernel thread
-+ * itself or the first USB-MAC access. This probe runs inline in the
-+ * bootstrap thread: USB0..USB7 step markers around ml_io_map and a few
-+ * register reads; no TX. */
-+void
-+sweet_usb_log_start(void)
++struct sweet_usb_gpd {
++	uint32_t dw0;
++	uint32_t next;
++	uint32_t buf;
++	uint32_t dw3;
++};
++
++static struct sweet_usb_gpd sweet_usb_gpd_ring[SWEET_USB_GPD_COUNT] __attribute__((aligned(64)));
++static unsigned char sweet_usb_tx_buf[SWEET_USB_TX_SIZE] __attribute__((aligned(64)));
++static volatile uint32_t *sweet_usb_mac;
++static unsigned int sweet_usb_sent;
++static int sweet_usb_init_done;
++static int sweet_usb_tx_marked;
++
++static inline uint32_t
++sweet_usb_rd(uint32_t off)
 +{
-+	volatile uint32_t *pmsg = (volatile uint32_t *)0xFFFFFE0200130000UL;
-+	volatile uint32_t *mac;
++	return sweet_usb_mac[off >> 2];
++}
 +
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '0'), 1u);
-+	if (!sweet_pmsg_kva_live || pmsg[0] != SWEET_PMSG_SIG) {
-+		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '9'), 0xdead0002u);
++static inline void
++sweet_usb_wr(uint32_t off, uint32_t value)
++{
++	sweet_usb_mac[off >> 2] = value;
++}
++
++static inline void
++sweet_usb_civac(vm_offset_t addr)
++{
++	__asm__ volatile("dc civac, %0" :: "r"(addr) : "memory");
++}
++
++static inline void
++sweet_usb_ivac(vm_offset_t addr)
++{
++	__asm__ volatile("dc ivac, %0" :: "r"(addr) : "memory");
++}
++
++static void
++sweet_usb_cache_clean(vm_offset_t addr, vm_size_t size)
++{
++	vm_offset_t end = addr + size;
++	for (vm_offset_t p = addr & ~(vm_offset_t)(SWEET_USB_CACHELINE - 1u);
++	    p < end; p += SWEET_USB_CACHELINE) {
++		sweet_usb_civac(p);
++	}
++}
++
++static void
++sweet_usb_delay_us(uint32_t usec)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(usec, NSEC_PER_USEC, &deadline);
++	clock_delay_until(deadline);
++}
++
++static void
++sweet_usb_put32(unsigned char *p, uint32_t value)
++{
++	p[0] = (unsigned char)value;
++	p[1] = (unsigned char)(value >> 8);
++	p[2] = (unsigned char)(value >> 16);
++	p[3] = (unsigned char)(value >> 24);
++}
++
++/* Raw XLOG frame over the vendor-bulk EP1 IN (shim v249 gadget):
++ * 16-byte header [magic][offset][total][length] + payload. */
++static int
++sweet_usb_tx_raw(uint32_t offset, uint32_t total, const unsigned char *payload, uint32_t length)
++{
++	unsigned int frame_len = 16u + length;
++	vm_offset_t ring_va = (vm_offset_t)sweet_usb_gpd_ring;
++	vm_offset_t buf_va = (vm_offset_t)sweet_usb_tx_buf;
++	pmap_paddr_t ring_pa = kvtophys(ring_va);
++	pmap_paddr_t buf_pa = kvtophys(buf_va);
++
++	if (sweet_usb_mac == NULL || length == 0 || frame_len > SWEET_USB_TX_SIZE ||
++	    ring_pa == 0 || buf_pa == 0 ||
++	    ring_pa > (pmap_paddr_t)0xffffffffu || buf_pa > (pmap_paddr_t)0xffffffffu) {
++		return -1;
++	}
++
++	sweet_usb_put32(sweet_usb_tx_buf, SWEET_XLOG_MAGIC);
++	sweet_usb_put32(sweet_usb_tx_buf + 4u, offset);
++	sweet_usb_put32(sweet_usb_tx_buf + 8u, total);
++	sweet_usb_put32(sweet_usb_tx_buf + 12u, length);
++	for (uint32_t i = 0; i < length; i++) {
++		sweet_usb_tx_buf[16u + i] = payload[i];
++	}
++
++	if (sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE) {
++		sweet_usb_wr(SWEET_USB_TXCSR(1), 4u);
++		for (unsigned int i = 0; i < 200u &&
++		    (sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE); i++) {
++			sweet_usb_delay_us(10u);
++		}
++	}
++	sweet_usb_wr(SWEET_USB_TXnCSR0(1), sweet_usb_rd(SWEET_USB_TXnCSR0(1)) | (1u << 20));
++	for (unsigned int i = 0; i < SWEET_USB_GPD_COUNT; i++) {
++		sweet_usb_gpd_ring[i].dw0 = 0;
++		sweet_usb_gpd_ring[i].buf = 0;
++		sweet_usb_gpd_ring[i].dw3 = 0;
++		sweet_usb_gpd_ring[i].next = (uint32_t)(ring_pa +
++		    ((i + 1u) % SWEET_USB_GPD_COUNT) * sizeof(struct sweet_usb_gpd));
++	}
++	sweet_usb_gpd_ring[0].buf = (uint32_t)buf_pa;
++	sweet_usb_gpd_ring[0].dw3 = frame_len;
++	sweet_usb_cache_clean(buf_va, frame_len);
++	sweet_usb_cache_clean(ring_va, sizeof(sweet_usb_gpd_ring));
++	__asm__ volatile("dsb sy" ::: "memory");
++	sweet_usb_gpd_ring[0].dw0 = (1u << 7) | 1u;
++	sweet_usb_cache_clean(ring_va, SWEET_USB_CACHELINE);
++	__asm__ volatile("dsb sy" ::: "memory");
++
++	sweet_usb_wr(SWEET_USB_TXHIAR(1), (sweet_usb_rd(SWEET_USB_TXHIAR(1)) & ~0xfu) |
++	    ((uint32_t)(ring_pa >> 32) & 0xfu));
++	sweet_usb_wr(SWEET_USB_TXnCSR0(1), sweet_usb_rd(SWEET_USB_TXnCSR0(1)) | (1u << 29));
++	if (!(sweet_usb_rd(SWEET_USB_TXCSR(1)) & SWEET_USB_QMU_ACTIVE)) {
++		sweet_usb_wr(SWEET_USB_TXCSR(1), SWEET_USB_QMU_START);
++	} else {
++		sweet_usb_wr(SWEET_USB_TXCSR(1), 2u);
++	}
++
++	for (unsigned int i = 0; i < 4000u; i++) {
++		sweet_usb_ivac(ring_va);
++		if ((sweet_usb_gpd_ring[0].dw0 & 1u) == 0) {
++			return 0;
++		}
++		sweet_usb_delay_us(50u);
++	}
++	sweet_usb_wr(SWEET_USB_TXCSR(1), 4u);
++	return -1;
++}
++
++/* v254: no kernel thread. Called from the existing WDT feed thread (0105)
++ * every 2 s. v253 proved the MAC is mappable and readable here; this adds
++ * the actual QMU TX with USBc step markers and a bounded per-tick budget. */
++void
++sweet_usb_log_tick(void)
++{
++	volatile uint32_t *pmsg = (volatile uint32_t *)SWEET_PMSG_KVA;
++	unsigned int budget = SWEET_USB_FRAMES_TICK;
++
++	if (!sweet_usb_init_done) {
++		sweet_usb_init_done = 1;
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '0'), 1u);
++		if (!sweet_pmsg_kva_live || pmsg[0] != SWEET_PMSG_SIG) {
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', '9'), 0xdead0002u);
++			return;
++		}
++		sweet_usb_mac = (volatile uint32_t *)ml_io_map(SWEET_USB_MAC_PA, SWEET_USB_MAC_SIZE);
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '1'), (unsigned int)(uintptr_t)sweet_usb_mac);
++		if (sweet_usb_mac == NULL) {
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', '9'), 0xdead0001u);
++			return;
++		}
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '2'), sweet_usb_rd(0x2404));
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '3'), sweet_usb_rd(0x0800));
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '4'), sweet_usb_rd(SWEET_USB_TXCSR(1)));
++	}
++	if (sweet_usb_mac == NULL) {
 +		return;
 +	}
-+	mac = (volatile uint32_t *)ml_io_map(SWEET_USB_MAC_PA, SWEET_USB_MAC_SIZE);
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '1'), (unsigned int)(uintptr_t)mac);
-+	if (mac == NULL) {
-+		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '9'), 0xdead0001u);
-+		return;
++
++	for (;;) {
++		uint32_t used = pmsg[2];
++		uint32_t length;
++		const unsigned char *payload;
++		int ret;
++
++		if (budget == 0) {
++			return;
++		}
++		if (used > SWEET_PMSG_SIZE - SWEET_PMSG_DATA_OFF) {
++			used = SWEET_PMSG_SIZE - SWEET_PMSG_DATA_OFF;
++		}
++		if (sweet_usb_sent > used) {
++			sweet_usb_sent = 0;
++		}
++		if (sweet_usb_sent >= used) {
++			return;
++		}
++		length = used - sweet_usb_sent;
++		if (length > SWEET_USB_CHUNK) {
++			length = SWEET_USB_CHUNK;
++		}
++		payload = (const unsigned char *)(SWEET_PMSG_KVA +
++		    SWEET_PMSG_DATA_OFF + sweet_usb_sent);
++		ret = sweet_usb_tx_raw(sweet_usb_sent, used, payload, length);
++		if (!sweet_usb_tx_marked) {
++			sweet_usb_tx_marked = 1;
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', '6'), (unsigned int)ret);
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', '7'),
++			    sweet_usb_rd(SWEET_USB_TXCPR(1)));
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', '8'), sweet_usb_sent + length);
++		}
++		if (ret != 0) {
++			break;
++		}
++		sweet_usb_sent += length;
++		budget--;
 +	}
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '2'), mac[0x2404u >> 2]);   /* power/HS */
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '3'), mac[0x0800u >> 2]);   /* EP0 CSR */
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '4'), mac[SWEET_USB_TXCSR(1) >> 2]);
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '5'), mac[SWEET_USB_TXnCSR0(1) >> 2]);
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '6'), pmsg[2]);
-+	sweet_late_mark(ULOG_TAG('U', 'S', 'B', '7'), 0xfeed0001u);
 +}
 +
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
