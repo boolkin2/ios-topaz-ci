@@ -1,5 +1,5 @@
 diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
-index 463132f..c9ad921 100644
+index 463132f..c6874c4 100644
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
 @@ -273,6 +273,11 @@ kernel_bootstrap_thread_log(const char *message)
@@ -14,11 +14,15 @@ index 463132f..c9ad921 100644
  static void
  sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
  {
-@@ -318,16 +323,20 @@ sweet_fb_refresh_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -318,16 +323,24 @@ sweet_fb_refresh_thread(__unused void *arg, __unused wait_result_t wr)
  	vm_offset_t smux = ml_io_map(0x14401000UL, 0x1000);
  	vm_offset_t fb = ml_static_ptovirt(0xfcacf000UL);
  	uint64_t deadline;
 -	if (dsi == 0 || dsc == 0 || mux == 0 || smux == 0 || fb == 0) {
++	sweet_late_mark(FBLOG_TAG('F', 'B', '0', '8'), (unsigned int)dsi);
++	sweet_late_mark(FBLOG_TAG('F', 'B', '0', '9'), (unsigned int)dsc);
++	sweet_late_mark(FBLOG_TAG('F', 'B', '0', 'A'), (unsigned int)mux);
++	sweet_late_mark(FBLOG_TAG('F', 'B', '0', 'B'), (unsigned int)smux);
 +	if (dsi == 0 || dsc == 0 || mux == 0 || smux == 0) {
  		return;
  	}
@@ -40,7 +44,7 @@ index 463132f..c9ad921 100644
  		}
  		__asm__ volatile("dsb sy" ::: "memory");
  		int i;
-@@ -347,6 +356,19 @@ sweet_fb_refresh_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -347,6 +360,19 @@ sweet_fb_refresh_thread(__unused void *arg, __unused wait_result_t wr)
  				break;                                                  /* DSI_INTSTA busy */
  			}
  		}
@@ -60,3 +64,15 @@ index 463132f..c9ad921 100644
  		clock_interval_to_deadline(100, NSEC_PER_MSEC, &deadline);
  		clock_delay_until(deadline);
  	}
+@@ -355,7 +381,10 @@ static void
+ sweet_fb_refresh_start(void)
+ {
+ 	thread_t t;
+-	if (kernel_thread_start(sweet_fb_refresh_thread, NULL, &t) == KERN_SUCCESS) {
++	kern_return_t kr;
++	kr = kernel_thread_start(sweet_fb_refresh_thread, NULL, &t);
++	sweet_late_mark(FBLOG_TAG('F', 'B', '0', '0'), (unsigned int)kr);
++	if (kr == KERN_SUCCESS) {
+ 		thread_deallocate(t);
+ 	}
+ }
