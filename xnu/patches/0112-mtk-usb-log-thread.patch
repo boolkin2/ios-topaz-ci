@@ -32,10 +32,10 @@ index 2c2d1ac..463132f 100644
  	}
 diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
 new file mode 100644
-index 0000000..5b5970c
+index 0000000..05dc49d
 --- /dev/null
 +++ b/osfmk/kern/sweet_usb_log.c
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,243 @@
 +#include <arm/machine_routines.h>
 +#include <arm/pmap.h>
 +#include <kern/clock.h>
@@ -64,6 +64,7 @@ index 0000000..5b5970c
 +#define SWEET_XLOG_MAGIC       0x474f4c58U   /* 'XLOG' */
 +
 +#define SWEET_USB_TXCSR(n)     (0x510u + ((n) - 1u) * 0x10u)
++#define SWEET_USB_TXSAR(n)     (0x514u + ((n) - 1u) * 0x10u)
 +#define SWEET_USB_TXCPR(n)     (0x518u + ((n) - 1u) * 0x10u)
 +#define SWEET_USB_TXHIAR(n)    (0x480u + (n) * 4u)
 +#define SWEET_USB_TXnCSR0(n)   (0x110u + ((n) - 1u) * 0x10u)
@@ -184,6 +185,9 @@ index 0000000..5b5970c
 +	sweet_usb_cache_clean(ring_va, SWEET_USB_CACHELINE);
 +	__asm__ volatile("dsb sy" ::: "memory");
 +
++	/* v255: the QMU still points at the shim ring after handoff; re-point it. */
++	sweet_usb_wr(SWEET_USB_TXSAR(1), (uint32_t)ring_pa);
++	__asm__ volatile("dsb sy" ::: "memory");
 +	sweet_usb_wr(SWEET_USB_TXHIAR(1), (sweet_usb_rd(SWEET_USB_TXHIAR(1)) & ~0xfu) |
 +	    ((uint32_t)(ring_pa >> 32) & 0xfu));
 +	sweet_usb_wr(SWEET_USB_TXnCSR0(1), sweet_usb_rd(SWEET_USB_TXnCSR0(1)) | (1u << 29));
