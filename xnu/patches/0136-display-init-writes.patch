@@ -1,0 +1,34 @@
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index c6874c4..7467912 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -321,17 +321,28 @@ sweet_fb_refresh_thread(__unused void *arg, __unused wait_result_t wr)
+ 	vm_offset_t dsc  = ml_io_map(0x14015000UL, 0x1000);
+ 	vm_offset_t mux  = ml_io_map(0x14001000UL, 0x1000);
+ 	vm_offset_t smux = ml_io_map(0x14401000UL, 0x1000);
++	vm_offset_t ovl  = ml_io_map(0x14002000UL, 0x1000);
++	vm_offset_t sovl = ml_io_map(0x14402000UL, 0x1000);
+ 	vm_offset_t fb = ml_static_ptovirt(0xfcacf000UL);
+ 	uint64_t deadline;
+ 	sweet_late_mark(FBLOG_TAG('F', 'B', '0', '8'), (unsigned int)dsi);
+ 	sweet_late_mark(FBLOG_TAG('F', 'B', '0', '9'), (unsigned int)dsc);
+ 	sweet_late_mark(FBLOG_TAG('F', 'B', '0', 'A'), (unsigned int)mux);
+ 	sweet_late_mark(FBLOG_TAG('F', 'B', '0', 'B'), (unsigned int)smux);
+-	if (dsi == 0 || dsc == 0 || mux == 0 || smux == 0) {
++	if (dsi == 0 || dsc == 0 || mux == 0 || smux == 0 || ovl == 0 || sovl == 0) {
+ 		return;
+ 	}
+ 	kprintf("SWEET FB: refresh thread live, fb=%p\n", (void *)fb);
+ 	sweet_late_mark(FBLOG_TAG('F', 'B', '0', '1'), (unsigned int)fb);
++	/* 0136: replicate boot_menu_display_init() - the shim menu always writes
++	 * these before triggering: DSI enable and OVL/SOVL source select. The
++	 * kernel refresh thread (0106) never programmed them. */
++	*(volatile unsigned int *)(dsi + 0x10) |= 0x2u;
++	*(volatile unsigned int *)(ovl + 0x2c) = 2u;
++	*(volatile unsigned int *)(sovl + 0x2c) = 2u;
++	__asm__ volatile("dsb sy" ::: "memory");
++	sweet_late_mark(FBLOG_TAG('F', 'B', '0', 'C'),
++	    *(volatile unsigned int *)(dsi + 0x10));
+ 	for (;;) {
+ 		vm_offset_t off;
+ 		/* 0134: ml_static_ptovirt(0xfcacf000) returns 0 on this port (the
