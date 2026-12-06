@@ -32,10 +32,10 @@ index 2c2d1ac..463132f 100644
  	}
 diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
 new file mode 100644
-index 0000000..457ca1f
+index 0000000..b3f2cea
 --- /dev/null
 +++ b/osfmk/kern/sweet_usb_log.c
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,280 @@
 +#include <arm/machine_routines.h>
 +#include <arm/pmap.h>
 +#include <kern/clock.h>
@@ -85,6 +85,8 @@ index 0000000..457ca1f
 +static int sweet_usb_init_done;
 +static int sweet_usb_tx_marked;
 +static int sweet_usb_tx_steps;
++static pmap_paddr_t sweet_usb_ring_pa;
++static pmap_paddr_t sweet_usb_buf_pa;
 +
 +#define USTEP(c) do { \
 +	if (!sweet_usb_tx_steps) { \
@@ -152,14 +154,16 @@ index 0000000..457ca1f
 +	unsigned int frame_len = 16u + length;
 +	vm_offset_t ring_va = (vm_offset_t)sweet_usb_gpd_ring;
 +	vm_offset_t buf_va = (vm_offset_t)sweet_usb_tx_buf;
-+	pmap_paddr_t ring_pa = kvtophys(ring_va);
-+	pmap_paddr_t buf_pa = kvtophys(buf_va);
++	pmap_paddr_t ring_pa = sweet_usb_ring_pa;
++	pmap_paddr_t buf_pa = sweet_usb_buf_pa;
 +
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'N'), (unsigned int)ring_pa);
 +	if (sweet_usb_mac == NULL || length == 0 || frame_len > SWEET_USB_TX_SIZE ||
 +	    ring_pa == 0 || buf_pa == 0 ||
 +	    ring_pa > (pmap_paddr_t)0xffffffffu || buf_pa > (pmap_paddr_t)0xffffffffu) {
 +		return -1;
 +	}
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'O'), (unsigned int)buf_pa);
 +
 +	sweet_usb_put32(sweet_usb_tx_buf, SWEET_XLOG_MAGIC);
 +	sweet_usb_put32(sweet_usb_tx_buf + 4u, offset);
@@ -167,7 +171,11 @@ index 0000000..457ca1f
 +	sweet_usb_put32(sweet_usb_tx_buf + 12u, length);
 +	for (uint32_t i = 0; i < length; i++) {
 +		sweet_usb_tx_buf[16u + i] = payload[i];
++		if (i == 128) {
++			sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'P'), 0x128u);
++		}
 +	}
++	sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'Q'), length);
 +
 +	/* v256: the QMU may still hold the shim ring's consumer position, so
 +	 * STOP unconditionally (not only when ACTIVE) before flushing the FIFO. */
@@ -258,6 +266,10 @@ index 0000000..457ca1f
 +		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '2'), sweet_usb_rd(0x2404));
 +		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '3'), sweet_usb_rd(0x0800));
 +		sweet_late_mark(ULOG_TAG('U', 'S', 'B', '4'), sweet_usb_rd(SWEET_USB_TXCSR(1)));
++		sweet_usb_ring_pa = kvtophys((vm_offset_t)sweet_usb_gpd_ring);
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'L'), (unsigned int)sweet_usb_ring_pa);
++		sweet_usb_buf_pa = kvtophys((vm_offset_t)sweet_usb_tx_buf);
++		sweet_late_mark(ULOG_TAG('U', 'S', 'B', 'M'), (unsigned int)sweet_usb_buf_pa);
 +	}
 +	if (sweet_usb_mac == NULL) {
 +		return;
