@@ -1,3 +1,5 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 806dead..3d01ea0 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -42,6 +42,7 @@
@@ -8,7 +10,7 @@
  #include <sys/proc.h>
  
  enum {
-@@ -85,6 +86,8 @@
+@@ -85,6 +86,8 @@ public:
  	uint64_t      fPhys;
  	uint32_t      fWidth, fHeight, fRowBytes;
  	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
@@ -17,10 +19,16 @@
  	IOMemoryMap  *fMap;
  	SweetSurface *fSurface;         /* the panel memory as an IOSurface */
  	IOLock       *fLock;            /* swaps and client list */
-@@ -123,6 +126,51 @@
+@@ -123,6 +126,57 @@ public:
  
  OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  
++#define MTK_FB_DSI0       0x14017000UL
++#define MTK_FB_DSC0       0x14015000UL
++#define MTK_FB_MUX0       0x14001000UL
++#define MTK_FB_SMUX0      0x14401000UL
++#define MTK_FB_PRESENT_US 16667u
++
 +static inline void
 +mtk_fb_wr32(vm_offset_t base, uint32_t off, uint32_t value)
 +{
@@ -48,19 +56,19 @@
 +		__asm__ volatile("dc civac, %0" :: "r"(clean + off) : "memory");
 +	__asm__ volatile("dsb sy" ::: "memory");
 +
-+	mtk_fb_wr32(fb->fDsi + 0x14, 0u);
-+	mtk_fb_wr32(fb->fDsc + 0x200, mtk_fb_rd32(fb->fDsc + 0x200) | 1u);
-+	mtk_fb_wr32(fb->fDsc + 0x00, mtk_fb_rd32(fb->fDsc + 0x00) | 1u);
-+	mtk_fb_wr32(fb->fMux + 0x08, 0u);
-+	mtk_fb_wr32(fb->fMux + 0x20, 0u);
-+	mtk_fb_wr32(fb->fMux + 0x20, 1u);
-+	mtk_fb_wr32(fb->fSMux + 0x08, 0u);
-+	mtk_fb_wr32(fb->fSMux + 0x20, 0u);
-+	mtk_fb_wr32(fb->fSMux + 0x20, 1u);
-+	mtk_fb_wr32(fb->fDsi + 0x00, 0u);
-+	mtk_fb_wr32(fb->fDsi + 0x00, 1u);
++	mtk_fb_wr32(fb->fDsi, 0x14, 0u);
++	mtk_fb_wr32(fb->fDsc, 0x200, mtk_fb_rd32(fb->fDsc, 0x200) | 1u);
++	mtk_fb_wr32(fb->fDsc, 0x00, mtk_fb_rd32(fb->fDsc, 0x00) | 1u);
++	mtk_fb_wr32(fb->fMux, 0x08, 0u);
++	mtk_fb_wr32(fb->fMux, 0x20, 0u);
++	mtk_fb_wr32(fb->fMux, 0x20, 1u);
++	mtk_fb_wr32(fb->fSMux, 0x08, 0u);
++	mtk_fb_wr32(fb->fSMux, 0x20, 0u);
++	mtk_fb_wr32(fb->fSMux, 0x20, 1u);
++	mtk_fb_wr32(fb->fDsi, 0x00, 0u);
++	mtk_fb_wr32(fb->fDsi, 0x00, 1u);
 +	for (unsigned int i = 0; i < 8000000; i++) {
-+		if ((mtk_fb_rd32(fb->fDsi + 0x0c) & 0x80000000u) == 0u)
++		if ((mtk_fb_rd32(fb->fDsi, 0x0c) & 0x80000000u) == 0u)
 +			return;
 +	}
 +	IOLog("MTK FB: DSI present timeout\n");
@@ -69,7 +77,7 @@
  bool
  AppleCLCD::start(IOService *provider)
  {
-@@ -144,8 +192,13 @@
+@@ -144,8 +198,13 @@ AppleCLCD::start(IOService *provider)
  	fClients = OSArray::withCapacity(4);
  	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
  	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
@@ -84,7 +92,7 @@
  		IOLog("SWEET FB: setup failed\n");
  		OSSafeReleaseNULL(fSurface);    /* stays published: also held by the table */
  		OSSafeReleaseNULL(fWorkLoop);
-@@ -223,16 +276,15 @@
+@@ -223,16 +282,15 @@ void
  AppleCLCD::swap(const uint8_t *rec)
  {
  	uint32_t mask = get32(rec, 0x104);
@@ -106,7 +114,7 @@
  
  	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
  		uint32_t id = get32(rec, 0x54 + 4 * layer);
-@@ -293,8 +345,12 @@
+@@ -293,8 +351,12 @@ AppleCLCD::swap(const uint8_t *rec)
  				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
  				    (size_t)w * 4);
  			}
