@@ -1,0 +1,14 @@
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 463132f..42e571e 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -283,7 +283,8 @@ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+ 	}
+ 	for (int i = 0; i < 90; i++) {
+ 		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
+-		sweet_usb_log_tick();
++		/* 0135: USB TX would hang the bus until the TXSAR/ring issue is
++		 * solved; display diagnostics must run with a live session. */
+ 		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
+ 		clock_delay_until(deadline);
+ 	}
