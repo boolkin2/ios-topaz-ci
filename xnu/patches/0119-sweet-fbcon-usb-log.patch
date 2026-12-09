@@ -1,0 +1,41 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index db26bbe..new119 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -85,6 +85,10 @@ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
+ 
+ static unsigned char iso_font[256 * 16];
+ 
++/* Text ring buffer for USB log */
++static char fbcon_text[64][160];
++static uint32_t fbcon_text_head;
++
+ static void
+ fbcon_clear_row(uint32_t row)
+ {
++	memset(fbcon_text[row], 0, sizeof(fbcon_text[row]));
+ 	for (uint32_t y = row * 16 * FBCON_SCALE; y < (row + 1) * 16 * FBCON_SCALE; y++) {
+ 		volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4);
+ 		for (uint32_t x = 0; x < fbcon_width; x++) {
+@@ -120,6 +124,11 @@ fbcon_putc(int c)
+ 	if (c == '\n') {
+ 		fbcon_newline();
+ 		return;
+ 	}
++
++	/* Store in text ring buffer */
++	if (fbcon_row < 64 && fbcon_col < 160) {
++		fbcon_text[fbcon_row][fbcon_col] = (char)c;
++	}
+ 
+ 	if (fbcon_col >= fbcon_cols) {
+ 		fbcon_newline();
+@@ -145,6 +154,8 @@ fbcon_init(void)
+ 	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
+ 	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
+ 	fbcon_col = fbcon_row = 0;
++	fbcon_text_head = 0;
++	memset(fbcon_text, 0, sizeof(fbcon_text));
+ 	for (uint32_t r = 0; r < fbcon_rows; r++) {
+ 		fbcon_clear_row(r);
+ 	}
