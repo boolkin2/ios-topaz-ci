@@ -1,0 +1,27 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1160,6 +1160,7 @@
+ static int
+ exec_mach_imgact(struct image_params *imgp)
+ {
++	kprintf("SWEET EXEC: mach_imgact\n");
+ 	struct mach_header *mach_header = (struct mach_header *)imgp->ip_vdata;
+ 	proc_t                  p = vfs_context_proc(imgp->ip_vfs_context);
+ 	int                     error = 0;
+@@ -2131,6 +2131,7 @@
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
++	kprintf("SWEET EXEC: activate '%s'\n", imgp->ip_strings ? imgp->ip_strings : "?");
+ 	struct nameidata *ndp = NULL;
+ 	const char *excpath;
+ 	int error;
+@@ -3376,6 +3376,7 @@
+ int
+ posix_spawn(proc_t ap, struct posix_spawn_args *uap, int32_t *retval)
+ {
++	kprintf("SWEET SPAWN: enter\n");
+ 	proc_t p = ap;
+ 	user_addr_t pid = uap->pid;
+ 	int ival[2];            /* dummy retval for setpgid() */
