@@ -131,7 +131,7 @@ index 997a4ab..db26bbe 100644
 +	fbcon_draw_cell(fbcon_row, fbcon_col, (char)c);
 +	fbcon_col++;
 +}
-++
++
 +static unsigned int
 +fbcon_receive_ready(void)
 +{
