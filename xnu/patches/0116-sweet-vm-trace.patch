@@ -1,0 +1,33 @@
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3077,6 +3077,8 @@
+ int
+ csops(__unused proc_t p, struct csops_args *uap, __unused int32_t *retval)
+ {
++	extern void kprintf(const char *fmt, ...);
++	kprintf("SWEET CSOPS: ops=%d\n", uap->ops);
+ 	return csops_internal(uap->pid, uap->ops, uap->useraddr,
+ 	           uap->usersize, USER_ADDR_NULL);
+ }
+diff --git a/osfmk/vm/vm_user.c b/osfmk/vm/vm_user.c
+--- a/osfmk/vm/vm_user.c
++++ b/osfmk/vm/vm_user.c
+@@ -423,6 +423,8 @@
+ 	mach_vm_offset_t        start,
+ 	mach_vm_size_t  size)
+ {
++	extern void kprintf(const char *fmt, ...);
++	kprintf("SWEET VM: DEALLOC %llx+%llx\n", (unsigned long long)start, (unsigned long long)size);
+ 	if ((map == VM_MAP_NULL) || (start + size < start)) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+@@ -541,6 +543,8 @@
+ 	boolean_t               set_maximum,
+ 	vm_prot_t               new_protection)
+ {
++	extern void kprintf(const char *fmt, ...);
++	kprintf("SWEET VM: PROTECT %llx+%llx\n", (unsigned long long)start, (unsigned long long)size);
+ 	if ((map == VM_MAP_NULL) || (start + size < start) ||
+ 	    (new_protection & ~(VM_PROT_ALL | VM_PROT_COPY))) {
+ 		return KERN_INVALID_ARGUMENT;
