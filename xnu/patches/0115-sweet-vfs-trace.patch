@@ -1,0 +1,41 @@
+diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -7652,6 +7652,7 @@
+ 	uint32_t defaulted;
+ 
+ 	cnp = &ndp->ni_cnd;
++	kprintf("SWEET VFS: CREATE '%s'\n", cnp->cn_nameptr ? cnp->cn_nameptr : "?");
+ 	error = 0;
+ 	batched = namei_compound_available(dvp, ndp) ? TRUE : FALSE;
+ 
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9719,6 +9719,7 @@
+ mkdir1at(vfs_context_t ctx, user_addr_t path, struct vnode_attr *vap, int fd,
+     enum uio_seg segflg)
+ {
++	kprintf("SWEET VFS: MKDIR\n");
+ 	vnode_t vp, dvp;
+ 	int error;
+ 	int update_flags = 0;
+diff --git a/bsd/vfs/vfs_vnops.c b/bsd/vfs/vfs_vnops.c
+--- a/bsd/vfs/vfs_vnops.c
++++ b/bsd/vfs/vfs_vnops.c
+@@ -160,6 +160,7 @@
+ int
+ vn_open(struct nameidata *ndp, int fmode, int cmode)
+ {
++	if (fmode & FWRITE) kprintf("SWEET VFS: OPEN-RW\n");
+ 	return vn_open_modflags(ndp, &fmode, cmode);
+ }
+ 
+@@ -1201,6 +1202,7 @@
+ static int
+ vn_write(struct fileproc *fp, struct uio *uio, int flags, vfs_context_t ctx)
+ {
++	kprintf("SWEET VFS: WRITE\n");
+ 	struct vnode *vp;
+ 	int error, ioflag;
+ 	off_t write_offset;
