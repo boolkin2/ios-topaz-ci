@@ -25,7 +25,7 @@ index e5b23f2..aa19f3d 100644
 +		nwords = 16u;
 +	}
 +	unsigned int recbytes = 16u + nwords * 4u;
-+	if (used > 0x40000u - recbytes - 32u) {
++	if (used > 0xA00000u - recbytes - 32u) {
 +		return;
 +	}
 +	volatile unsigned int *r = (volatile unsigned int *)(SWEET_PMSG_KVA + 12u + used);

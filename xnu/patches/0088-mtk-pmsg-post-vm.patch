@@ -126,7 +126,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
 +{
 +	volatile unsigned int *base = (volatile unsigned int *)SWEET_PMSG_KVA;
 +	unsigned int size = base[2];
-+	if (size > 0x40000u - 32u) {
++	if (size > 0xA00000u - 32u) {
 +		return;
 +	}
 +	volatile unsigned int *r =

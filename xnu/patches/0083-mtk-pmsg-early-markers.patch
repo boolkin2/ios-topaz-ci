@@ -32,7 +32,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
 +.macro SWEET_PMSG_MARK
 +	MOV64	x1, 0x48130000					// pmsg ramoops zone base (PA=VA)
 +	ldr		w2, [x1, #8]						// bytes published so far
-+	MOV64	x7, (0x40000 - 32)					// zone size guard
++	MOV64	x7, (0xA00000 - 32)					// zone size guard
 +	cmp		x2, x7
 +	b.hs	9f								// full/corrupt: never overrun the zone
 +	add		x3, x1, #12
