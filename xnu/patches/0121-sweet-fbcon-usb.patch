@@ -25,26 +25,26 @@ index 59da387..55bc7fc 100644
  		fbcon_col = 0;
  		return;
 diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
-index f40bc77..8c8b445 100644
+index b3f2cea..2b9fcb8 100644
 --- a/osfmk/kern/sweet_usb_log.c
 +++ b/osfmk/kern/sweet_usb_log.c
-@@ -41,6 +41,9 @@ static unsigned char sweet_usb_tx_buf[SWEET_USB_TX_SIZE] __attribute__((aligned(
- static unsigned char sweet_usb_frame[SWEET_USB_FRAME_SIZE] __attribute__((aligned(64)));
+@@ -44,6 +44,9 @@ static struct sweet_usb_gpd sweet_usb_gpd_ring[SWEET_USB_GPD_COUNT] __attribute_
+ static unsigned char sweet_usb_tx_buf[SWEET_USB_TX_SIZE] __attribute__((aligned(64)));
  static volatile uint32_t *sweet_usb_mac;
  static unsigned int sweet_usb_sent;
 +extern char sweet_con_ring[];
 +extern volatile uint32_t sweet_con_head;
 +static uint32_t sweet_con_sent;
- 
- static inline uint32_t
- sweet_usb_rd(uint32_t off)
-@@ -239,6 +242,45 @@ sweet_usb_log_thread(__unused void *arg, __unused wait_result_t wr)
- 		return;
+ static int sweet_usb_init_done;
+ static int sweet_usb_tx_marked;
+ static int sweet_usb_tx_steps;
+@@ -238,6 +241,45 @@ sweet_usb_log_tick(void)
  	}
+ 
  	for (;;) {
 +		{
 +			uint32_t con_head = sweet_con_head;
-+			if (sweet_con_sent < con_head) {
++			if (budget > 0 && sweet_con_sent < con_head) {
 +				unsigned char cons_buf[SWEET_USB_CHUNK] __attribute__((aligned(4)));
 +				uint32_t made = 0;
 +				uint32_t sent0 = sweet_con_sent;
@@ -74,13 +74,13 @@ index f40bc77..8c8b445 100644
 +					made += 32u;
 +					sweet_con_sent += 16u;
 +				}
-+				if (made > 0 &&
-+				    sweet_usb_send_chunk(sent0, sweet_con_sent, cons_buf, made) != 0) {
++				if (made > 0 && sweet_usb_tx_raw(sent0, sweet_con_sent, cons_buf, made) == 0) {
++					budget--;
++				} else if (made > 0) {
 +					sweet_con_sent = sent0;
-+					sweet_usb_delay_us(1000u);
 +				}
 +			}
 +		}
  		uint32_t used = pmsg[2];
- 		if (used > SWEET_PMSG_SIZE - SWEET_PMSG_DATA_OFF) {
- 			used = SWEET_PMSG_SIZE - SWEET_PMSG_DATA_OFF;
+ 		uint32_t length;
+ 		const unsigned char *payload;
