@@ -1,0 +1,39 @@
+diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
+index 2b9fcb8..1db02a5 100644
+--- a/osfmk/kern/sweet_usb_log.c
++++ b/osfmk/kern/sweet_usb_log.c
+@@ -18,7 +18,7 @@ extern unsigned int sweet_pmsg_kva_live;
+ #define SWEET_USB_GPD_COUNT    8U
+ #define SWEET_USB_TX_SIZE      2048U
+ #define SWEET_USB_CHUNK        1400U
+-#define SWEET_USB_FRAMES_TICK  14U
++#define SWEET_USB_FRAMES_TICK  64U
+ #define SWEET_PMSG_KVA         0xFFFFFE0200130000UL
+ #define SWEET_PMSG_SIZE        0x40000U
+ #define SWEET_PMSG_DATA_OFF    12U
+@@ -243,7 +243,7 @@ sweet_usb_log_tick(void)
+ 	for (;;) {
+ 		{
+ 			uint32_t con_head = sweet_con_head;
+-			if (budget > 0 && sweet_con_sent < con_head) {
++			while (budget > 0 && sweet_con_sent < con_head) {
+ 				unsigned char cons_buf[SWEET_USB_CHUNK] __attribute__((aligned(4)));
+ 				uint32_t made = 0;
+ 				uint32_t sent0 = sweet_con_sent;
+@@ -273,10 +273,14 @@ sweet_usb_log_tick(void)
+ 					made += 32u;
+ 					sweet_con_sent += 16u;
+ 				}
+-				if (made > 0 && sweet_usb_tx_raw(sent0, sweet_con_sent, cons_buf, made) == 0) {
++				if (made == 0) {
++					break;
++				}
++				if (sweet_usb_tx_raw(sent0, sweet_con_sent, cons_buf, made) == 0) {
+ 					budget--;
+-				} else if (made > 0) {
++				} else {
+ 					sweet_con_sent = sent0;
++					break;
+ 				}
+ 			}
+ 		}
