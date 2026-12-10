@@ -1,0 +1,39 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index f41b75b..f9a13a1 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3376,6 +3376,34 @@ spawn_posix_cred_adopt(proc_t p,
+ int
+ posix_spawn(proc_t ap, struct posix_spawn_args *uap, int32_t *retval)
+ {
++	extern void sweet_late_mark(unsigned int tag, unsigned int val);
++	static int _spn = 0;
++	if (_spn < 50) {
++		char _nb[32];
++		user_addr_t _up = uap->path;
++		unsigned int _a = 0, _b = 0, _c = 0, _d = 0, _e = 0, _f = 0, _g = 0, _h = 0;
++		_spn++;
++		for (int _i = 0; _i < 32; _i++) { _nb[_i] = 0; }
++		if (copyin(_up, _nb, 32) == 0) {
++			__builtin_memcpy(&_a, _nb, 4);
++			__builtin_memcpy(&_b, _nb + 4, 4);
++			__builtin_memcpy(&_c, _nb + 8, 4);
++			__builtin_memcpy(&_d, _nb + 12, 4);
++			__builtin_memcpy(&_e, _nb + 16, 4);
++			__builtin_memcpy(&_f, _nb + 20, 4);
++			__builtin_memcpy(&_g, _nb + 24, 4);
++			__builtin_memcpy(&_h, _nb + 28, 4);
++		}
++		sweet_late_mark(0x304E5053u, _a);
++		sweet_late_mark(0x314E5053u, _b);
++		sweet_late_mark(0x324E5053u, _c);
++		sweet_late_mark(0x334E5053u, _d);
++		sweet_late_mark(0x344E5053u, _e);
++		sweet_late_mark(0x354E5053u, _f);
++		sweet_late_mark(0x364E5053u, _g);
++		sweet_late_mark(0x374E5053u, _h);
++	}
++
+ 	proc_t p = ap;
+ 	user_addr_t pid = uap->pid;
+ 	int ival[2];            /* dummy retval for setpgid() */

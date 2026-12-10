@@ -11,15 +11,15 @@ index f79e596..ef5fb1e 100644
 +		extern void sweet_late_mark(unsigned int tag, unsigned int val);
 +		static int _on = 0;
 +		if ((code == 463 || code == 5) && _on < 40) {
-+			char _nb[16];
++			char _nb[32];
 +			user_addr_t _up = (user_addr_t)((code == 463) ?
 +			    uthread->uu_arg[1] : uthread->uu_arg[0]);
 +			unsigned int _a = 0, _b = 0, _c = 0, _d = 0;
 +			_on++;
-+			for (int _i = 0; _i < 16; _i++) {
++			for (int _i = 0; _i < 32; _i++) {
 +				_nb[_i] = 0;
 +			}
-+			if (copyin(_up, _nb, 16) == 0) {
++			if (copyin(_up, _nb, 32) == 0) {
 +				__builtin_memcpy(&_a, _nb, 4);
 +				__builtin_memcpy(&_b, _nb + 4, 4);
 +				__builtin_memcpy(&_c, _nb + 8, 4);
