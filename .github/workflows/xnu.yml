@@ -82,14 +82,15 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           set -x
-          for t in jq cmake ninja ccache; do
-            command -v "$t" >/dev/null 2>&1 || echo "WARN: $t missing"
+          for t in jq cmake ninja ccache bash; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              echo "deps: installing $t"
+              timeout 600 brew install "$t" || echo "deps: WARN $t install failed"
+            else
+              echo "$t: found"
+            fi
           done
-          if ! /usr/local/bin/bash --version 2>/dev/null | grep -q 'version 5'; then
-            echo "deps: installing bash5"
-            timeout 300 brew install bash || echo "deps: WARN bash5 install failed"
-          fi
-          /usr/local/bin/bash --version | head -1 || bash --version | head -1
+          bash --version | head -1
           echo "deps: done"
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
