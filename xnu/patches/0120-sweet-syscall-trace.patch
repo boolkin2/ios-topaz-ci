@@ -1,0 +1,48 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -101,6 +101,8 @@
+ 	uthread_reset_proc_refcount(uthread);
+ 
+ 	code = arm_get_syscall_number(state);
++	extern void kprintf(const char *fmt, ...);
++	{ static int _uss = 0; if (_uss < 300) { _uss++; kprintf("USS %d %d\n", _uss, (int)code); } }
+ 
+ #define unix_syscall_kprintf(x...)      /* kprintf("unix_syscall: " x) */
+ 
+diff --git a/bsd/kern/kern_physio.c b/bsd/kern/kern_physio.c
+--- a/bsd/kern/kern_physio.c
++++ b/bsd/kern/kern_physio.c
+@@ -87,6 +87,8 @@
+     struct uio *uio,
+     int blocksize)
+ {
++	extern void kprintf(const char *fmt, ...);
++	{ static int _swp = 0; if (_swp < 50) { _swp++; kprintf("SWP %d\n", _swp); } }
+ 	struct proc *p = current_proc();
+ 	int error, i, buf_allocated, todo;
+ 	size_t iosize;
+diff --git a/bsd/vfs/vfs_bio.c b/bsd/vfs/vfs_bio.c
+--- a/bsd/vfs/vfs_bio.c
++++ b/bsd/vfs/vfs_bio.c
+@@ -1411,6 +1411,8 @@
+ errno_t
+ buf_strategy(vnode_t devvp, void *ap)
+ {
++	extern void kprintf(const char *fmt, ...);
++	{ static int _swb = 0; if (_swb < 100) { buf_t _b = (buf_t)ap; _swb++; kprintf("SWB %d %lld %d\n", _swb, (long long)_b->b_blkno, _b->b_bcount); } }
+ 	buf_t   bp = ((struct vnop_strategy_args *)ap)->a_bp;
+ 	vnode_t vp = bp->b_vp;
+ 	int     bmap_flags;
+diff --git a/osfmk/arm64/bsd_arm64.c b/osfmk/arm64/bsd_arm64.c
+--- a/osfmk/arm64/bsd_arm64.c
++++ b/osfmk/arm64/bsd_arm64.c
+@@ -198,6 +198,8 @@
+ 
+ 	assert(call_number < 0); /* Otherwise it would be a Unix syscall */
+ 	call_number = -call_number;
++	extern void kprintf(const char *fmt, ...);
++	{ static int _sms = 0; if (_sms < 300 && call_number >= 0) { _sms++; kprintf("SMS %d %d\n", _sms, call_number); } }
+ 
+ 	if (call_number >= MACH_TRAP_TABLE_COUNT) {
+ 		goto bad;
