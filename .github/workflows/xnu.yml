@@ -80,13 +80,16 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ANALYTICS: 1
         run: |
-          need=""
-          for t in jq gum cmake ninja ccache; do
-            command -v "$t" >/dev/null 2>&1 || need="$need $t"
+          set -x
+          for t in jq cmake ninja ccache gum; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              echo "deps: installing $t"
+              timeout 150 brew install "$t" || echo "deps: WARN $t not installed, continuing"
+            fi
           done
-          if [ -n "$need" ]; then brew install $need; fi
-          brew list bash >/dev/null 2>&1 || brew install bash
+          echo "deps: brew tools done"
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
