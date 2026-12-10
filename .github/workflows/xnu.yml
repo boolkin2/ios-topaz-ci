@@ -89,6 +89,11 @@ jobs:
               timeout 150 brew install "$t" || echo "deps: WARN $t not installed, continuing"
             fi
           done
+          if ! /usr/local/bin/bash --version 2>/dev/null | grep -q 'version 5'; then
+            echo "deps: installing bash5"
+            timeout 240 brew install bash || echo "deps: WARN bash5 install failed"
+          fi
+          /usr/local/bin/bash --version | head -1 || bash --version | head -1
           echo "deps: brew tools done"
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
@@ -124,8 +129,13 @@ jobs:
           # keep going after errors so one run reports every compile failure
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: |
+          set -x
+          /usr/local/bin/bash --version | head -1 || bash --version | head -1
+          ls -la build.sh
+          BASH_BIN=/usr/local/bin/bash; [ -x "$BASH_BIN" ] || BASH_BIN=/bin/bash
+          "$BASH_BIN" -n build.sh && echo build-sh-syntax-ok
           ccache -z
-          bash build.sh
+          "$BASH_BIN" build.sh
           ccache -s
 
       - name: Package build tree for local compiles
