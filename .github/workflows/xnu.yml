@@ -77,25 +77,14 @@ jobs:
           ls dxb/patches
 
       - name: Deps
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-          HOMEBREW_NO_ANALYTICS: 1
         run: |
           set -x
-          run_wait() { local secs=$1; shift; perl -e 'alarm shift; exec @ARGV' "$secs" "$@"; }
-          for t in jq cmake ninja ccache gum; do
-            if ! command -v "$t" >/dev/null 2>&1; then
-              echo "deps: installing $t"
-              run_wait 240 brew install "$t" || echo "deps: WARN $t not installed, continuing"
-            fi
+          echo "deps: skipping brew (macos-15 has all tools)"
+          for t in jq cmake ninja ccache bash; do
+            command -v "$t" && echo "$t: found" || echo "$t: MISSING"
           done
-          if ! /usr/local/bin/bash --version 2>/dev/null | grep -q 'version 5'; then
-            echo "deps: installing bash5"
-            run_wait 300 brew install bash || echo "deps: WARN bash5 install failed"
-          fi
-          /usr/local/bin/bash --version | head -1 || bash --version | head -1
-          echo "deps: brew tools done"
+          bash --version | head -1
+          echo "deps: done"
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
