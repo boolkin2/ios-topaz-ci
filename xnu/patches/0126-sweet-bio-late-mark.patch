@@ -1,0 +1,18 @@
+diff --git a/bsd/kern/kern_physio.c b/bsd/kern/kern_physio.c
+index 3d8b00e..76d141a 100644
+--- a/bsd/kern/kern_physio.c
++++ b/bsd/kern/kern_physio.c
+@@ -87,6 +87,13 @@ physio( void (*f_strategy)(buf_t),
+     struct uio *uio,
+     int blocksize)
+ {
++	extern void sweet_late_mark(unsigned int tag, unsigned int val);
++	static int _swp = 0;
++	if (_swp < 50) {
++		_swp++;
++		sweet_late_mark(0x50575350u, (unsigned int)blocksize);
++	}
++
+ 	struct proc *p = current_proc();
+ 	int error, i, buf_allocated, todo;
+ 	size_t iosize;
