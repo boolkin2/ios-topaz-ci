@@ -38,8 +38,7 @@ env:
   CCACHE_COMPILERCHECK: content
   CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_macro,pch_defines
   CCACHE_MAXSIZE: 3G
-  CCACHE_WRAP: ${{ github.workspace }}/ccache-bin
-
+  
 jobs:
   build:
     # macos-14 was retired from GitHub Actions on 2026-11-02; no hosted image ships
@@ -105,8 +104,7 @@ jobs:
           sudo xcode-select -s "$XC"
           xcodebuild -version
           xcrun --find iig
-          mkdir -p "$CCACHE_WRAP"
-          for t in clang clang++; do
+                    for t in clang clang++; do
             printf '#!/bin/sh\nexec ccache %s "$@"\n' "$(xcrun -find $t)" > "$CCACHE_WRAP/$t"
             chmod +x "$CCACHE_WRAP/$t"
           done
@@ -131,10 +129,8 @@ jobs:
           ls -la build.sh
           BASH_BIN=/usr/local/bin/bash; [ -x "$BASH_BIN" ] || BASH_BIN=/bin/bash
           "$BASH_BIN" -n build.sh && echo build-sh-syntax-ok
-          ccache -z
           "$BASH_BIN" build.sh
-          ccache -s
-
+          
       - name: Package build tree for local compiles
         if: always()
         id: buildtree
