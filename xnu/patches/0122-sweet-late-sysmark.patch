@@ -1,0 +1,41 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 7fd9be1..2a8272c 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -101,6 +101,8 @@ unix_syscall(
+ 	uthread_reset_proc_refcount(uthread);
+ 
+ 	code = arm_get_syscall_number(state);
++	extern void sweet_late_mark(unsigned int tag, unsigned int val);
++	{ static int _ls = 0; if (_ls < 300) { _ls++; sweet_late_mark(0x43535953u, (unsigned int)code); } }
+ 
+ #define unix_syscall_kprintf(x...)      /* kprintf("unix_syscall: " x) */
+ 
+
+diff --git a/osfmk/arm64/bsd_arm64.c b/osfmk/arm64/bsd_arm64.c
+index 6cb830d..6a4cdec 100644
+--- a/osfmk/arm64/bsd_arm64.c
++++ b/osfmk/arm64/bsd_arm64.c
+@@ -198,6 +198,8 @@ mach_syscall(struct arm_saved_state *state)
+ 
+ 	assert(call_number < 0); /* Otherwise it would be a Unix syscall */
+ 	call_number = -call_number;
++	extern void sweet_late_mark(unsigned int tag, unsigned int val);
++	{ static int _lm = 0; if (_lm < 300 && call_number >= 0) { _lm++; sweet_late_mark(0x47534D53u, (unsigned int)call_number); } }
+ 
+ 	if (call_number >= MACH_TRAP_TABLE_COUNT) {
+ 		goto bad;
+
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 917b79d..f458803 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -255,6 +255,8 @@ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+ 	}
+ 	for (int i = 0; i < 90; i++) {
+ 		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
++			extern void sweet_late_mark(unsigned int tag, unsigned int val);
++		sweet_late_mark(0x54535753u, (unsigned int)i);
+ 		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
+ 		clock_delay_until(deadline);
+ 	}
