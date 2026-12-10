@@ -1,0 +1,86 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index 59da387..55bc7fc 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -720,6 +720,10 @@ static volatile uint32_t *fbcon_base;
+ static uint32_t fbcon_width, fbcon_height, fbcon_stride;
+ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
+ 
++#define SWEET_CON_RING_SIZE     32768U
++char sweet_con_ring[SWEET_CON_RING_SIZE] __attribute__((aligned(64)));
++volatile uint32_t sweet_con_head;
++
+ static void
+ fbcon_clear_row(uint32_t row)
+ {
+@@ -791,6 +795,10 @@ fbcon_transmit_ready(void)
+ static void
+ fbcon_transmit_data(uint8_t c)
+ {
++	if (c >= 0x20u || c == '\n') {
++		sweet_con_ring[sweet_con_head & (SWEET_CON_RING_SIZE - 1u)] = (char)c;
++		sweet_con_head++;
++	}
+ 	if (c == '\r') {
+ 		fbcon_col = 0;
+ 		return;
+diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
+index f40bc77..8c8b445 100644
+--- a/osfmk/kern/sweet_usb_log.c
++++ b/osfmk/kern/sweet_usb_log.c
+@@ -41,6 +41,9 @@ static unsigned char sweet_usb_tx_buf[SWEET_USB_TX_SIZE] __attribute__((aligned(
+ static unsigned char sweet_usb_frame[SWEET_USB_FRAME_SIZE] __attribute__((aligned(64)));
+ static volatile uint32_t *sweet_usb_mac;
+ static unsigned int sweet_usb_sent;
++extern char sweet_con_ring[];
++extern volatile uint32_t sweet_con_head;
++static uint32_t sweet_con_sent;
+ 
+ static inline uint32_t
+ sweet_usb_rd(uint32_t off)
+@@ -239,6 +242,45 @@ sweet_usb_log_thread(__unused void *arg, __unused wait_result_t wr)
+ 		return;
+ 	}
+ 	for (;;) {
++		{
++			uint32_t con_head = sweet_con_head;
++			if (sweet_con_sent < con_head) {
++				unsigned char cons_buf[SWEET_USB_CHUNK] __attribute__((aligned(4)));
++				uint32_t made = 0;
++				uint32_t sent0 = sweet_con_sent;
++				if (con_head - sweet_con_sent > 32768u) {
++					sweet_con_sent = (con_head - 32768u + 15u) & ~15u;
++					sent0 = sweet_con_sent;
++				}
++				while (sweet_con_sent + 16u <= con_head && made + 32u <= SWEET_USB_CHUNK) {
++					unsigned char t[16];
++					uint32_t x = 0;
++					uint32_t *w = (uint32_t *)(void *)(cons_buf + made);
++					for (unsigned int k = 0; k < 16u; k++) {
++						t[k] = (unsigned char)sweet_con_ring[(sweet_con_sent + k) & 32767u];
++					}
++					w[0] = 0x534E4F43u;
++					w[1] = sweet_con_sent;
++					w[2] = 4u;
++					for (unsigned int q = 0; q < 4u; q++) {
++						uint32_t v = (uint32_t)t[q * 4u] |
++						    ((uint32_t)t[q * 4u + 1u] << 8) |
++						    ((uint32_t)t[q * 4u + 2u] << 16) |
++						    ((uint32_t)t[q * 4u + 3u] << 24);
++						w[4u + q] = v;
++						x ^= v;
++					}
++					w[3] = x;
++					made += 32u;
++					sweet_con_sent += 16u;
++				}
++				if (made > 0 &&
++				    sweet_usb_send_chunk(sent0, sweet_con_sent, cons_buf, made) != 0) {
++					sweet_con_sent = sent0;
++					sweet_usb_delay_us(1000u);
++				}
++			}
++		}
+ 		uint32_t used = pmsg[2];
+ 		if (used > SWEET_PMSG_SIZE - SWEET_PMSG_DATA_OFF) {
+ 			used = SWEET_PMSG_SIZE - SWEET_PMSG_DATA_OFF;
