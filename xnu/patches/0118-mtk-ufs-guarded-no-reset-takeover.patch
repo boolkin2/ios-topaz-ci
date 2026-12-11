@@ -65,19 +65,18 @@
  	sweet_ufs_wr(REG_UTRLDBR, 1u);
  
  	uint64_t deadline;
-@@ -714,13 +749,12 @@
+@@ -714,13 +749,13 @@
  {
  	uint32_t result = 0xff, value = 0;
  	int error;
 -	int refclk = 1, recovery = 1, cold = 0, mphy_vendor = 0, writable = 0;
-+	int refclk = 1, recovery = 0, cold = 0, mphy_vendor = 0;
++	int refclk = 1, recovery = 0, cold = 0, mphy_vendor = 0, writable = 0;
  	PE_parse_boot_argn("ufs_refclk", &refclk, sizeof(refclk));
  	PE_parse_boot_argn("ufs_recovery", &recovery, sizeof(recovery));
  	PE_parse_boot_argn("ufs_cold", &cold, sizeof(cold));
  	PE_parse_boot_argn("ufs_mphy_vendor", &mphy_vendor, sizeof(mphy_vendor));
--	PE_parse_boot_argn("ufswrite", &writable, sizeof(writable));
--	su.writable = writable != 0;
-+	su.writable = false;
+ 	PE_parse_boot_argn("ufswrite", &writable, sizeof(writable));
+ 	su.writable = writable != 0;
  
  	sweet_ufs_ungate_clocks();
  	if (mphy_vendor) {
