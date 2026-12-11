@@ -1,0 +1,26 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -564,11 +564,23 @@
+ 	return 0;
+ }
+ 
++static unsigned int sweet_ufs_wr_seen;
++static unsigned int sweet_ufs_rd_seen;
++
+ static int
+ sweet_ufs_transfer_blocks(uint64_t lba, uint32_t count, bool write)
+ {
+ 	if (lba > UINT32_MAX || count == 0 || count > BOUNCE_SIZE / su.block_size) {
+ 		return EINVAL;
+ 	}
++	if (write) {
++		sweet_ufs_wr_seen++;
++		if (sweet_ufs_wr_seen <= 8u || (sweet_ufs_wr_seen & 0x3fu) == 0u) {
++			printf("SWEET UFS: WR%u lba %llu blocks %u\n",
++			    sweet_ufs_wr_seen, lba, count);
++		}
++	} else {
++		sweet_ufs_rd_seen++;
++	}
+ 	uint8_t cdb[10] = {
+ 		write ? 0x2au : 0x28u, 0,
