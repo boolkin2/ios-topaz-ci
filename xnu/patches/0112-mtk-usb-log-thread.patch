@@ -24,7 +24,7 @@ index 2c2d1ac..463132f 100644
  {
 @@ -282,6 +283,7 @@ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
  	}
- 	for (int i = 0; i < 90; i++) {
+ 	for (int i = 0; i < 600; i++) {
  		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
 +		sweet_usb_log_tick();
  		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
