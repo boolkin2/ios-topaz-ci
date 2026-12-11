@@ -9,7 +9,7 @@ index 33d73df..6093be0 100644
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +/* Patch 0105: feed the MediaTek hardware watchdog (toprgu @0x1c007000, RESTART
 + * key 0x1971) from a kernel thread so the ~32s WDT does not reset the SoC while
-+ * userspace init runs. Bounded (~90s) for bring-up: once it stops feeding, the
++ * userspace init runs. Bounded (~20 min) for bring-up: once it stops feeding, the
 + * WDT resets into the Android fallback and the pmsg log (init heartbeats) can be
 + * read. For a permanent userspace boot this loop should run indefinitely. */
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
@@ -21,7 +21,7 @@ index 33d73df..6093be0 100644
 +	if (wdt == 0) {
 +		return;
 +	}
-+	for (int i = 0; i < 90; i++) {
++	for (int i = 0; i < 600; i++) {
 +		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
 +		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
 +		clock_delay_until(deadline);
