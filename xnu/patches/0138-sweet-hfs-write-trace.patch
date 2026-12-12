@@ -1,0 +1,19 @@
+--- a/bsd/sweet_hfs/core/hfs_readwrite.c
++++ b/bsd/sweet_hfs/core/hfs_readwrite.c
+@@ -357,5 +357,16 @@
+ 	int took_truncate_lock = 0;
+ 	int io_return_on_throttle = 0;
+ 	int throttled_count = 0;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		static unsigned int sweet_hfs_writes;
++		if (sweet_hfs_writes < 16u) {
++			printf("SWEET HFS: vnop_write #%u bytes %lld\n",
++			    sweet_hfs_writes, (long long)uio_resid(uio));
++		}
++		sweet_hfs_writes++;
++	}
++#endif
++
+ #if HFS_COMPRESSION
