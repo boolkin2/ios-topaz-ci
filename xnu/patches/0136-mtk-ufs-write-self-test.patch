@@ -1,0 +1,23 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1005,7 +1005,20 @@
+ 	su.ready = true;
+ 	UFS_MARK('U', '0', '9', '0', 1);
+ 	printf("SWEET UFS: \"%s\" LUN %u first %llu, %llu MiB, %s\n",
+ 	    want, su.lun, su.first_block, su.nblocks * su.block_size >> 20,
+ 	    su.writable ? "read-write" : "read-only");
++	if (su.writable) {
++		/* Probe the write path in free space (block 20000000 of the
++		 * partition, far beyond the used area): proves whether the
++		 * driver can put bytes on the media at all. */
++		uint8_t *b = (uint8_t *)(su.dma + DMA_BOUNCE);
++		int werr, rerr;
++		memset(b, 0x5a, su.block_size);
++		werr = sweet_ufs_transfer_blocks(su.first_block + 20000000ULL, 1, true);
++		memset(b, 0, su.block_size);
++		rerr = sweet_ufs_transfer_blocks(su.first_block + 20000000ULL, 1, false);
++		printf("SWEET UFS: write-probe write=%d read=%d byte=%02x\n",
++		    werr, rerr, b[0]);
++	}
+ 	return 0;
+ }
