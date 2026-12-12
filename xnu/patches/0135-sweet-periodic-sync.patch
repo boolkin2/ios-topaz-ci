@@ -7,16 +7,38 @@
  static void
  sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
  {
-@@ -288,6 +289,12 @@
- 	for (int i = 0; i < 600; i++) {
- 		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
- 		sweet_usb_log_tick();
-+		/* Nothing in this kernel flushes HFS: without a periodic sync the
-+		 * dirty buffers of the writable iOS root never reach the UFS
-+		 * device, so userspace writes are lost. */
-+		if (i >= 5 && (i % 15) == 0) {
-+			sync_internal();
-+		}
- 		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
- 		clock_delay_until(deadline);
+@@ -330,6 +331,28 @@
+ 	thread_t t;
+ 	if (kernel_thread_start(sweet_fb_refresh_thread, NULL, &t) == KERN_SUCCESS) {
+ 		thread_deallocate(t);
  	}
+ }
++
++/* Patch 0135: nothing in this kernel flushes HFS, so the dirty buffers of the
++ * writable iOS root never reach the UFS device.  Run the sync on its own
++ * thread: doing it from the watchdog feeder stalled it and reset the SoC. */
++static void
++sweet_sync_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint64_t deadline;
++	for (;;) {
++		clock_interval_to_deadline(30, NSEC_PER_SEC, &deadline);
++		clock_delay_until(deadline);
++		sync_internal();
++	}
++}
++static void
++sweet_sync_start(void)
++{
++	thread_t t;
++	if (kernel_thread_start(sweet_sync_thread, NULL, &t) == KERN_SUCCESS) {
++		thread_deallocate(t);
++	}
++}
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+@@ -700,4 +723,5 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_wdt_start();
+ 	sweet_fb_refresh_start();
++	sweet_sync_start();
+ #endif
