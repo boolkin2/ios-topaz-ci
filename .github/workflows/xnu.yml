@@ -83,25 +83,14 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          # `brew install gum` builds Go from source here (no bottle): allow it
-          # to finish, and never fail the job in this step.
+          # brew builds Go from source for gum here (no bottle): let it finish,
+          # and never fail the job in this step.
           set +e
           brew install jq gum bash cmake ninja ccache
           echo "brew rc=$?"
           if ! command -v gum >/dev/null 2>&1; then
-            echo "installing a minimal gum shim"
-            cat > /usr/local/bin/gum <<'GUMSHIM'
-#!/bin/sh
-# Minimal gum replacement for CI: run the command after `--`, else no-op.
-if [ "$1" = "spin" ]; then
-  shift
-  while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
-  [ $# -gt 0 ] && shift
-  exec "$@"
-fi
-cat >/dev/null 2>&1 || true
-exit 0
-GUMSHIM
+            echo 'installing a minimal gum shim'
+            printf '#!/bin/sh\nif [ \"$1\" = \"spin\" ]; then shift; while [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done; [ $# -gt 0 ] && shift; exec \"$@\"; fi\nexit 0\n' > /usr/local/bin/gum
             chmod +x /usr/local/bin/gum
           fi
           for t in jq gum bash cmake ninja ccache; do printf '%s: ' "$t"; command -v $t || echo MISSING; done
