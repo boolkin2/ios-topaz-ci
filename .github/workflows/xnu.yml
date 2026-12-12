@@ -83,7 +83,20 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          brew install jq gum bash cmake ninja ccache
+          # The image already ships jq, bash, cmake, ninja and brew; only gum and
+          # ccache are missing.  gum is only an existence check in build.sh, so it
+          # gets a shim and brew installs just ccache (which the build needs).
+          set -e
+          printf '#!/bin/sh\nif [ \"$1\" = \"spin\" ]; then shift; while [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done; [ $# -gt 0 ] && shift; exec \"$@\"; fi\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
+          sudo chmod +x /usr/local/bin/gum
+          MISSING=""
+          for t in jq bash cmake ninja ccache; do
+            command -v $t >/dev/null 2>&1 || MISSING="$MISSING $t"
+          done
+          echo "missing:$MISSING"
+          if [ -n "$MISSING" ]; then
+            brew install $MISSING
+          fi
           for t in jq gum bash cmake ninja ccache; do printf '%s: ' "$t"; command -v $t || echo MISSING; done
           # build.sh only checks that xcodes exists (Xcode is preinstalled)
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
