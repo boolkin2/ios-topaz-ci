@@ -42,7 +42,7 @@
 -
 +	int list_error;
 +
-+	if (write && !su.writable) {
++	if (write) {
 +		return EROFS;
 +	}
 +	list_error = sweet_ufs_check_utrl(su.dma_pa + DMA_UTRL);
