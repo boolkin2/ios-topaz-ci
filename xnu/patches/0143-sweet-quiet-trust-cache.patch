@@ -1,0 +1,17 @@
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -2460,9 +2460,14 @@
+ 		if (!in_trust_cache) {
++			/* SWEET: the shared cache has 43 subcaches and none is in the
++			 * trust cache, so this flood hides the real boot messages. */
++			static unsigned int sweet_tc_seen;
++			if (sweet_tc_seen++ < 3u) {
+ 			SHARED_REGION_TRACE_ERROR(
+ 				("shared_region: %p [%d(%s)] map(%p:'%s'): "
+ 				"not in trust cache\n",
+ 				(void *)VM_KERNEL_ADDRPERM(current_thread()),
+ 				proc_getpid(p), p->p_comm,
+ 				(void *)VM_KERNEL_ADDRPERM(srfmp->vp),
+ 				srfmp->vp->v_name));
++			}
+ 			goto root_check;
