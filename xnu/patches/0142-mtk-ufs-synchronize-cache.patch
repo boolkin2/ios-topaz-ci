@@ -1,0 +1,16 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1569,4 +1569,12 @@
+ 	case DKIOCISWRITABLE:
+ 		*f = su.writable;
+ 		return 0;
++	case DKIOCSYNCHRONIZE:
++	case DKIOCSYNCHRONIZECACHE: {
++		/* SYNCHRONIZE CACHE(10) over the whole LUN.  Without this the
++		 * device's write cache is never drained, so metadata that the
++		 * filesystem believes is on the media can be lost on a reset.
++		 * Same CDB as the reference port (patch 0030). */
++		uint8_t cdb[10] = { 0x35 };
++		return sweet_ufs_scsi(cdb, sizeof(cdb), 0, false);
++	}
+ 	case DKIOCGETMAXBLOCKCOUNTREAD:
