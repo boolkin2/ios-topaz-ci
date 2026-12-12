@@ -1,6 +1,6 @@
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
-@@ -1479,6 +1479,11 @@
+@@ -1479,6 +1479,12 @@
  	uint64_t off = (uint64_t)buf_blkno(bp) * su.secsize;
  	uint32_t count = buf_count(bp);
  	uint64_t part_bytes = su.nblocks * su.block_size;
