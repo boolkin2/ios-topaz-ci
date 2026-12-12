@@ -72,35 +72,22 @@ jobs:
           grep -c 'OTHER_CFLAGS="-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53"' dxb/build.sh
           # xnu's makedefs take CC/CXX from the environment dxb exports; xcodebuild
           # (mig, ctf tools) needs a single executable, so point at wrappers
-          sed -i '' 's|export CC="$(xcrun -find clang)"|export CC="$CCACHE_WRAP/clang"|; s|export CXX="$(xcrun -find clang++)"|export CXX="$CCACHE_WRAP/clang++"|' dxb/build.sh
-          grep -c 'export CC="$CCACHE_WRAP/clang"' dxb/build.sh
+          # ccache removed: build with the toolchain clang directly
           ls dxb/patches
 
       - name: Deps
-        timeout-minutes: 45
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ANALYTICS: "1"
+        timeout-minutes: 15
         run: |
-          # The image already ships jq, bash, cmake, ninja and brew; only gum and
-          # ccache are missing.  gum is only an existence check in build.sh, so it
-          # gets a shim and brew installs just ccache (which the build needs).
-          set -e
+          # No package manager here on purpose: Homebrew's bottle CDN is currently
+          # so slow that even one formula with 15 dependencies blocks for 15+ min.
+          # The image already ships jq, bash, cmake and ninja; gum and xcodes are
+          # only existence checks in blacktop's build.sh, and ccache is only an
+          # optimisation (we build with plain clang).
           printf '#!/bin/sh\nif [ \"$1\" = \"spin\" ]; then shift; while [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done; [ $# -gt 0 ] && shift; exec \"$@\"; fi\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
           sudo chmod +x /usr/local/bin/gum
-          MISSING=""
-          for t in jq bash cmake ninja ccache; do
-            command -v $t >/dev/null 2>&1 || MISSING="$MISSING $t"
-          done
-          echo "missing:$MISSING"
-          if [ -n "$MISSING" ]; then
-            brew install $MISSING
-          fi
-          for t in jq gum bash cmake ninja ccache; do printf '%s: ' "$t"; command -v $t || echo MISSING; done
-          # build.sh only checks that xcodes exists (Xcode is preinstalled)
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
+          for t in jq gum bash cmake ninja xcodes; do printf '%s: ' "$t"; command -v $t || echo MISSING; done
           sw_vers
           ls -d /Applications/Xcode*.app
           XC=/Applications/Xcode_16.4.app
@@ -108,12 +95,6 @@ jobs:
           sudo xcode-select -s "$XC"
           xcodebuild -version
           xcrun --find iig
-          mkdir -p "$CCACHE_WRAP"
-          for t in clang clang++; do
-            printf '#!/bin/sh\nexec ccache %s "$@"\n' "$(xcrun -find $t)" > "$CCACHE_WRAP/$t"
-            chmod +x "$CCACHE_WRAP/$t"
-          done
-          cat "$CCACHE_WRAP/clang"
 
       - name: Restore ccache
         uses: actions/cache@v4
@@ -129,9 +110,7 @@ jobs:
           # keep going after errors so one run reports every compile failure
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: |
-          ccache -z
           bash build.sh
-          ccache -s
 
       - name: Package build tree for local compiles
         if: always()
