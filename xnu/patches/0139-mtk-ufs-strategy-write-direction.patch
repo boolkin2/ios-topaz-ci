@@ -1,0 +1,16 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1479,6 +1479,11 @@
+ 	uint64_t off = (uint64_t)buf_blkno(bp) * su.secsize;
+ 	uint32_t count = buf_count(bp);
+ 	uint64_t part_bytes = su.nblocks * su.block_size;
+-	bool write = (buf_flags(bp) & B_WRITE) != 0;
++	/*
++	 * B_WRITE is 0x00000000 in XNU (a "pseudo flag"): a buffer is a
++	 * write unless B_READ is set.  buf_bwrite() clears B_READ before
++	 * calling VNOP_STRATEGY, so testing B_WRITE made every write look
++	 * like a read and silently discarded it.
++	 */
++	bool write = (buf_flags(bp) & B_READ) == 0;
+ 
+ 	buf_setresid(bp, count);
