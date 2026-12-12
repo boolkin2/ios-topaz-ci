@@ -77,17 +77,23 @@ jobs:
           ls dxb/patches
 
       - name: Deps
-        timeout-minutes: 20
+        timeout-minutes: 15
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          # brew's gum formula builds Go from source here (no bottle) and takes
-          # tens of minutes.  build.sh only needs gum to be executable - its
-          # interactive prompts are skipped because MACOS_VERSION is set - so use
-          # a shim and let build.sh's own dependency check pass.
-          brew install jq bash cmake ninja ccache
+          # Homebrew bottle downloads on this runner now take tens of minutes and
+          # previously blocked the whole build.  Bound it, never fail here, and rely
+          # on the tools that ship with the image.  gum/xcodes are only existence
+          # checks in blacktop's build.sh (its prompts are skipped via MACOS_VERSION).
+          set +e
+          ( brew install jq bash cmake ninja ccache ) & BP=$!
+          ( sleep 300; kill -9 $BP 2>/dev/null ) & WP=$!
+          wait $BP 2>/dev/null
+          kill $WP 2>/dev/null
+          echo '--- tool availability ---'
+          for t in jq gum bash cmake ninja ccache xcodes brew; do printf '%s: ' "$t"; command -v $t || echo MISSING; done
           printf '#!/bin/sh\nif [ \"$1\" = \"spin\" ]; then shift; while [ $# -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done; [ $# -gt 0 ] && shift; exec \"$@\"; fi\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
           sudo chmod +x /usr/local/bin/gum
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
@@ -106,6 +112,7 @@ jobs:
             chmod +x "$CCACHE_WRAP/$t"
           done
           cat "$CCACHE_WRAP/clang"
+          exit 0
 
       - name: Restore ccache
         uses: actions/cache@v4
