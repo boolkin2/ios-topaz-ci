@@ -1,31 +1,11 @@
 --- a/bsd/vm/vm_unix.c
 +++ b/bsd/vm/vm_unix.c
-@@ -495,7 +495,12 @@
- 	DTRACE_VM4(log_unnest_badness,
- 	    vm_map_t, m,
- 	    vm_map_offset_t, s,
- 	    vm_map_offset_t, e,
- 	    vm_map_offset_t, lowest_unnestable_addr);
+@@ -501,2 +501,7 @@
 -	printf("%s[%d] triggered unnest of range 0x%qx->0x%qx of DYLD shared region in VM map %p. While not abnormal for debuggers, this increases system memory footprint until the target exits.\n", current_proc()->p_comm, proc_getpid(current_proc()), (uint64_t)s, (uint64_t)e, (void *) VM_KERNEL_ADDRPERM(m));
 +	/* SWEET: every spawned process prints two of these, which floods the
-+	 * console and hides the real boot messages on the panel. */
++	 * console on the panel and hides the real boot messages. */
 +	static unsigned int sweet_unnest_seen;
 +	if (sweet_unnest_seen++ < 2u) {
 +		printf("%s[%d] triggered unnest of range 0x%qx->0x%qx of DYLD shared region in VM map %p. While not abnormal for debuggers, this increases system memory footprint until the target exits.\n", current_proc()->p_comm, proc_getpid(current_proc()), (uint64_t)s, (uint64_t)e, (void *) VM_KERNEL_ADDRPERM(m));
 +	}
  }
-@@ -2459,10 +2459,15 @@
- 		if (!in_trust_cache) {
-+		/* SWEET: the shared cache has 43 subcaches and none is in the
-+		 * trust cache, so this flood hides the real boot messages. */
-+		static unsigned int sweet_tc_seen;
-+		if (sweet_tc_seen++ < 3u) {
- 			SHARED_REGION_TRACE_ERROR(
- 				("shared_region: %p [%d(%s)] map(%p:'%s'): "
- 				"not in trust cache\n",
- 				(void *)VM_KERNEL_ADDRPERM(current_thread()),
- 				proc_getpid(p), p->p_comm,
- 				(void *)VM_KERNEL_ADDRPERM(srfmp->vp),
- 				srfmp->vp->v_name));
-+		}
- 		goto root_check;
