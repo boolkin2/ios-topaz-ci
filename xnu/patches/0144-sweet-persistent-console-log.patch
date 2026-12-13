@@ -1,16 +1,27 @@
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
-@@ -20,1 +20,5 @@
+@@ -18,6 +18,10 @@
+ #include <pexpert/pexpert.h>
+ #include <pexpert/device_tree.h>
  #include <libkern/libkern.h>
 +
 +extern int hz;
 +extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 +extern void thread_deallocate(thread_t);
-@@ -1782,1 +1782,2 @@
- 	return 0;
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+@@ -1779,6 +1779,7 @@
+ 		printf("SWEET UFS: write-probe write=%d read=%d byte=%02x\n",
+ 		    werr, rerr, b[0]);
+ 	}
 +	sweet_log_start();
-@@ -1785,2 +1785,119 @@
- int sweet_ufs_rootdev(dev_t *dev);
+ 	return 0;
+ }
+ 
+@@ -1782,6 +1782,123 @@
+ 	return 0;
+ }
  
 +/*
 + * SWEET: persistent console log (ported from the reference port's 0047).  The
@@ -129,15 +140,27 @@
 +}
 +
 +
+ int sweet_ufs_rootdev(dev_t *dev);
+ 
+ int
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -318,2 +318,6 @@
- static inline void
- _cnputs(char *c, int size, bool poll)
+@@ -315,6 +315,10 @@
+ }
+ #endif
+ 
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +extern void sweet_log_append(const char *c, int size);   /* bsd/dev/sweet_ufs.c */
 +#endif
 +
-@@ -324,1 +324,2 @@
+ static inline void
+ _cnputs(char *c, int size, bool poll)
+ {
+@@ -322,6 +322,7 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
  	sweet_console_mark(c, size);
 +	sweet_log_append(c, size);
+ #endif
+ 
+ 	if (disableConsoleOutput) {
