@@ -1,0 +1,24 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 1161432..40dbe1c 100755
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1666,6 +1666,19 @@ _proc_is_fatal_reason(os_reason_t reason)
+ static bool
+ proc_should_trigger_panic(proc_t p, int rv)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * SWEET bring-up: launchd marks boot tasks with PANIC_ON_EXIT and one of
++	 * them (init_featureflags) takes SIGSEGV every boot.  The panic path then
++	 * waits for a KDP debugger that does not exist on this board, the watchdog
++	 * fires and the phone resets - so the boot can never get past that task.
++	 * Keep the panic for launchd itself (a dead init is unrecoverable), skip it
++	 * for everything else so the boot-task chain can continue.
++	 */
++	if (p != initproc) {
++		return false;
++	}
++#endif
+ 	if (p == initproc || (p->p_crash_behavior & POSIX_SPAWN_PANIC_ON_EXIT) != 0) {
+ 		/* Always panic for launchd or equivalents */
+ 		return true;
