@@ -1,0 +1,41 @@
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 1d35626..62b9f1c 100755
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -282,8 +282,25 @@ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+ 	if (wdt == 0) {
+ 		return;
+ 	}
+-	for (int i = 0; i < 600; i++) {
++	/*
++	 * SWEET: kick only.  The USB log pump used to run in this same loop, and
++	 * when the USB controller stopped answering the pump blocked here, the
++	 * watchdog stopped being fed and the SoC reset silently ~20-30 s later -
++	 * which looked like the system dying right after the last console line.
++	 */
++	for (int i = 0; i < 1200; i++) {
+ 		*(volatile unsigned int *)(wdt + 0x08) = 0x1971u;
++		clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
++		clock_delay_until(deadline);
++	}
++}
++
++static void
++sweet_log_pump_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint64_t deadline;
++
++	for (int i = 0; i < 600; i++) {
+ 		sweet_usb_log_tick();
+ 		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
+ 		clock_delay_until(deadline);
+@@ -296,6 +313,9 @@ sweet_wdt_start(void)
+ 	if (kernel_thread_start(sweet_wdt_feed_thread, NULL, &t) == KERN_SUCCESS) {
+ 		thread_deallocate(t);
+ 	}
++	if (kernel_thread_start(sweet_log_pump_thread, NULL, &t) == KERN_SUCCESS) {
++		thread_deallocate(t);
++	}
+ }
+ 
+ /* Patch 0106: refresh the MediaTek DSI command-mode panel from a kernel
