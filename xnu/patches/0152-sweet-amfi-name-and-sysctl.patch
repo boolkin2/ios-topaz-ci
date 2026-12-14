@@ -1,5 +1,5 @@
 diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
-index d9ee8b5..5e5996e 100755
+index 0717dd8..bf69083 100755
 --- a/bsd/kern/sweet_amfi.c
 +++ b/bsd/kern/sweet_amfi.c
 @@ -34,6 +34,25 @@
@@ -57,9 +57,9 @@ index d9ee8b5..5e5996e 100755
  	.mpo_vnode_check_signature = sweet_amfi_vnode_check_signature,
 +	.mpo_policy_syscall = sweet_amfi_syscall,
  };
- \n/*
-  * Policy "Sandbox": libsystem_sandbox calls __mac_syscall("Sandbox", op, arg).
-@@ -320,7 +361,7 @@ static mac_policy_handle_t sweet_sandbox_mac_handle;
+ 
+ /*
+@@ -321,7 +362,7 @@ static mac_policy_handle_t sweet_sandbox_mac_handle;
  
  
  static struct mac_policy_conf sweet_amfi_mac_conf = {
