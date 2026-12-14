@@ -1,0 +1,66 @@
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+index 70f9f1f..d1ca5c4 100755
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -34,6 +34,25 @@
+ #include <sys/ubc_internal.h>
+ #include <sys/vnode.h>
+ #include <security/mac_policy.h>
++#include <sys/sysctl.h>
++
++/*
++ * AMFI's sysctl node, which the AMFI kext makes on a device: libamfi's
++ * amfi_developer_mode_status() reads security.mac.amfi.developer_mode_status
++ * (8 bytes, 1 = on) and ExtensionKit wants it when it reads the extension
++ * cache (/System/Library/xpc/extensions.plist).  Without the node:
++ * "Unable to find AMFI", no extension point in LaunchServices, PlugInKit
++ * -10814 everywhere, no wallpapers, widgets or file providers.
++ */
++SYSCTL_DECL(_security_mac);
++SYSCTL_NODE(_security_mac, OID_AUTO, amfi, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "AMFI");
++static uint64_t sweet_amfi_developer_mode = 1;
++static uint64_t sweet_amfi_qa_root_certs = 0;
++SYSCTL_QUAD(_security_mac_amfi, OID_AUTO, developer_mode_status,
++    CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_amfi_developer_mode,
++    "developer mode (on: nothing is restricted here)");
++SYSCTL_QUAD(_security_mac_amfi, OID_AUTO, qa_root_certs_allowed,
++    CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_amfi_qa_root_certs, "");
+ 
+ /* iokit/Kernel/arm/SweetEntitlements.cpp */
+ void *sweet_entitlements_create(const CS_GenericBlob *blob, size_t blob_len);
+@@ -272,12 +291,34 @@ sweet_amfi_vnode_check_signature(struct vnode *vp, __unused struct label *label,
+ 	return 0;
+ }
+ 
++/*
++ * __mac_syscall("AMFI", ...): libamfi asks AMFI by policy name, e.g.
++ * amfi_interface_query_bootarg_state() in ExtensionFoundation; with no policy
++ * of that name it fails and lsd's ExtensionKit says "Unable to find AMFI", so
++ * no app extension is registered (PlugInKit -10814 for every extension point,
++ * PosterBoard has no wallpaper providers).  Every call succeeds and leaves the
++ * caller's output alone: no boot-arg flags, nothing special.
++ */
++static int
++sweet_amfi_syscall(struct proc *p __unused, int call, user_addr_t arg __unused)
++{
++	static uint64_t seen;
++	if (call >= 0 && call < 64 && !(seen & (1ULL << call))) {
++		seen |= 1ULL << call;
++		char name[32];
++		proc_selfname(name, sizeof(name));
++		printf("SWEET AMFI: syscall %d from %s\n", call, name);
++	}
++	return 0;
++}
++
+ static const struct mac_policy_ops sweet_amfi_mac_ops = {
+ 	.mpo_vnode_check_signature = sweet_amfi_vnode_check_signature,
++	.mpo_policy_syscall = sweet_amfi_syscall,
+ };
+ 
+ static struct mac_policy_conf sweet_amfi_mac_conf = {
+-	.mpc_name = "SWEET AMFI",
++	.mpc_name = "AMFI",                    /* the name libamfi looks it up by */
+ 	.mpc_fullname = "SWEET built-in Mobile File Integrity",
+ 	.mpc_ops = &sweet_amfi_mac_ops,
+ };
