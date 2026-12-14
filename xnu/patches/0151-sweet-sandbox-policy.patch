@@ -1,12 +1,12 @@
 diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
-index 70f9f1f..d9ee8b5 100755
+index 70f9f1f..0717dd8 100755
 --- a/bsd/kern/sweet_amfi.c
 +++ b/bsd/kern/sweet_amfi.c
-@@ -275,6 +275,49 @@ sweet_amfi_vnode_check_signature(struct vnode *vp, __unused struct label *label,
- static const struct mac_policy_ops sweet_amfi_mac_ops = {
+@@ -276,6 +276,50 @@ static const struct mac_policy_ops sweet_amfi_mac_ops = {
  	.mpo_vnode_check_signature = sweet_amfi_vnode_check_signature,
  };
-+\n/*
+ 
++/*
 + * Policy "Sandbox": libsystem_sandbox calls __mac_syscall("Sandbox", op, arg).
 + * Without a policy of that name every call fails with ENOPOLICY and launchd
 + * reports mach lookups as "error = 159: Sandbox restriction" (backboardd cannot
@@ -49,10 +49,11 @@ index 70f9f1f..d9ee8b5 100755
 +
 +static mac_policy_handle_t sweet_sandbox_mac_handle;
 +
- 
++
  static struct mac_policy_conf sweet_amfi_mac_conf = {
  	.mpc_name = "SWEET AMFI",
-@@ -293,5 +336,8 @@ sweet_amfi_policy_register(void)
+ 	.mpc_fullname = "SWEET built-in Mobile File Integrity",
+@@ -293,5 +337,8 @@ sweet_amfi_policy_register(void)
  	int error = mac_policy_register(&sweet_amfi_mac_conf, &sweet_amfi_mac_handle, NULL);
  	printf("SWEET AMFI: platform binary policy %s (%d)\n",
  	    error ? "NOT registered" : "registered", error);
