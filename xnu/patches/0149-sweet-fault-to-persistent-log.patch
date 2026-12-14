@@ -1,0 +1,32 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 24f1abc..0cd87ed 100755
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -602,6 +602,27 @@ void
+ sleh_synchronous(arm_context_t *context, uint32_t esr, vm_offset_t far)
+ {
+ 	esr_exception_class_t  class   = ESR_EC(esr);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * This port resets silently right after launchd spawns init_featureflags,
++	 * with no panic on the panel and nothing in the panic log.  Record kernel
++	 * data/instruction aborts into the persistent console ring (which reaches
++	 * the darwin partition) before any panic path can hang.
++	 */
++	if (class == ESR_EC_DABORT_EL1 || class == ESR_EC_IABORT_EL1) {
++		extern void sweet_log_append(const char *c, int size);
++		extern void sweet_log_flush_now(void);
++		char sweet_fault_msg[128];
++		int sweet_fault_len = snprintf(sweet_fault_msg, sizeof(sweet_fault_msg),
++		    "\n[SWEET FAULT] esr=0x%x far=0x%llx elr=0x%llx\n",
++		    esr, (unsigned long long)far,
++		    (unsigned long long)get_saved_state_pc(&context->ss));
++		if (sweet_fault_len > 0) {
++			sweet_log_append(sweet_fault_msg, sweet_fault_len);
++			sweet_log_flush_now();
++		}
++	}
++#endif
+ 	arm_saved_state_t    * state   = &context->ss;
+ 	thread_t               thread  = current_thread();
+ #if MACH_ASSERT
