@@ -1,0 +1,170 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e1a352d..484ca9a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -46,6 +46,8 @@
+ #include <sys/proc.h>
+ 
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern "C" int sweet_console_muted;
++extern "C" volatile int sweet_fb_ui_active = 0;
+ 
+ enum {
+ 	kSweetFBGetLayerDefaultSurface  = 3,
+@@ -155,12 +157,8 @@ mtk_fb_present(AppleCLCD *fb)
+ 		return;
+ 	clock_interval_to_deadline(MTK_FB_PRESENT_US, NSEC_PER_USEC, &fb->fPresentDeadline);
+ 
+-	uintptr_t clean = ml_static_ptovirt(fb->fPhys);
+-	uint64_t bytes = (uint64_t)fb->fRowBytes * fb->fHeight;
+-	if (clean != 0) {
+-		for (uint64_t off = 0; off < bytes; off += 64)
+-			__asm__ volatile("dc civac, %0" :: "r"(clean + off) : "memory");
+-	}
++	/* Framebuffer writers use WCOMB (Normal Non-Cacheable) mappings:
++	 * no dcache maintenance is needed, only a barrier before the trigger. */
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 
+ 	mtk_fb_wr32(fb->fDsi, 0x14, 0u);
+@@ -290,9 +288,11 @@ AppleCLCD::swap(const uint8_t *rec)
+ 
+ 	if (!fConsolePaused) {
+ 		fConsolePaused = true;
+-		PE_Video video;
+-		PE_current_console(&video);
+-		PE_initialize_console(&video, kPEDisableScreen);
++		/* Reference 0067: do NOT call PE_initialize_console(kPEDisableScreen)
++		 * here - its console switch writes the read-only-late cons_ops_index
++		 * and panics.  Mute the console drawing instead; output still goes to
++		 * the persistent ring, panics draw again. */
++		sweet_console_muted = 1;
+ 	}
+ 	IOLockLock(fLock);
+ 
+@@ -315,7 +315,14 @@ AppleCLCD::swap(const uint8_t *rec)
+ 			    s ? s->pixelFormat : 0, s ? s->bytesPerRow : 0, sx, sy, get32(a, 8),
+ 			    get32(a, 12), dx, dy, w, h);
+ 		}
+-		if (s == NULL || s == fSurface) {
++		if (s == NULL) {
++			OSSafeReleaseNULL(s);
++			continue;
++		}
++		if (s == fSurface) {
++			/* CoreAnimation drew straight into the panel memory: nothing to
++			 * copy, just trigger the panel once after the layer loop. */
++			presented = true;
+ 			OSSafeReleaseNULL(s);
+ 			continue;
+ 		}
+@@ -359,8 +366,10 @@ AppleCLCD::swap(const uint8_t *rec)
+ 		}
+ 		s->release();
+ 	}
+-	if (presented)
++	if (presented) {
++		sweet_fb_ui_active = 1;    /* CA drives the panel from now on */
+ 		mtk_fb_present(this);
++	}
+ 	IOLockUnlock(fLock);
+ }
+ 
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index 3a7ec35..1d49b23 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -317,6 +317,11 @@ sweet_console_mark(const char *c, int size)
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ extern void sweet_log_append(const char *c, int size);   /* bsd/dev/sweet_ufs.c */
++extern unsigned panic_active(void);
++/* Set by AppleCLCD once the GUI presents (reference 0067): console
++ * text still goes to the persistent ring, but is not drawn over the
++ * GUI.  A panic draws again. */
++int sweet_console_muted;
+ #endif
+ 
+ static inline void
+@@ -327,6 +332,9 @@ _cnputs(char *c, int size, bool poll)
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_console_mark(c, size);
+ 	sweet_log_append(c, size);
++	if (sweet_console_muted && !panic_active()) {
++		return;
++	}
+ #endif
+ 
+ 	if (disableConsoleOutput) {
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 0b84997..1becc59 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -273,6 +273,7 @@ kernel_bootstrap_thread_log(const char *message)
+  * read. For a permanent userspace boot this loop should run indefinitely. */
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern void sweet_usb_log_tick(void);
++extern volatile int sweet_fb_ui_active;
+ extern int sync_internal(void);
+ static void
+ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -357,31 +358,37 @@ sweet_fb_refresh_thread(__unused void *arg, __unused wait_result_t wr)
+ 	*(volatile unsigned int *)(sovl + 0x2c) = 2u;        /* SOVL source */
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	for (;;) {
+-		vm_offset_t off;
+-		/* The console writes through a WCOMB mapping; clean the same PA
+-		 * through the normal physmap alias so DSI sees the latest pixels. */
+-		for (off = 0; off < 9184UL * 2000UL; off += 64) {
+-			__asm__ volatile("dc civac, %0" :: "r"(fb + off) : "memory");
+-		}
+-		__asm__ volatile("dsb sy" ::: "memory");
+-		int i;
+-		*(volatile unsigned int *)(dsi + 0x14) = 0u;                    /* DSI_MODE_CTRL */
+-		*(volatile unsigned int *)(dsc + 0x200) |= 1u;                  /* DSC_SHADOW */
+-		*(volatile unsigned int *)(dsc + 0x000) |= 1u;                  /* DSC_CON */
+-		*(volatile unsigned int *)(mux + 0x08) = 0u;                    /* MUTEX_CFG */
+-		*(volatile unsigned int *)(mux + 0x20) = 0u;                    /* MUTEX_EN */
+-		*(volatile unsigned int *)(mux + 0x20) = 1u;
+-		*(volatile unsigned int *)(smux + 0x08) = 0u;                   /* SIMUTEX CFG */
+-		*(volatile unsigned int *)(smux + 0x20) = 0u;                   /* SIMUTEX EN */
+-		*(volatile unsigned int *)(smux + 0x20) = 1u;
+-		*(volatile unsigned int *)(dsi + 0x00) = 0u;                    /* DSI_START */
+-		*(volatile unsigned int *)(dsi + 0x00) = 1u;
+-		for (i = 0; i < 1000000; i++) {
+-			if ((*(volatile unsigned int *)(dsi + 0x0c) & 0x80000000u) == 0u) {
+-				break;                                                  /* DSI_INTSTA busy */
++		/*
++		 * The console and the display stack write the framebuffer through
++		 * WCOMB (Normal Non-Cacheable) mappings, so no dcache maintenance is
++		 * needed - only a barrier before the DSI trigger.  The old 18 MB
++		 * dc civac sweep every 100 ms was pure CPU overhead on cpus=1.
++		 * Once AppleCLCD has presented a frame (CoreAnimation active) it
++		 * drives the panel itself and this console refresher parks.
++		 */
++		if (!sweet_fb_ui_active) {
++			int i;
++			__asm__ volatile("dsb sy" ::: "memory");
++			*(volatile unsigned int *)(dsi + 0x14) = 0u;                /* DSI_MODE_CTRL */
++			*(volatile unsigned int *)(dsc + 0x200) |= 1u;              /* DSC_SHADOW */
++			*(volatile unsigned int *)(dsc + 0x000) |= 1u;              /* DSC_CON */
++			*(volatile unsigned int *)(mux + 0x08) = 0u;                /* MUTEX_CFG */
++			*(volatile unsigned int *)(mux + 0x20) = 0u;                /* MUTEX_EN */
++			*(volatile unsigned int *)(mux + 0x20) = 1u;
++			*(volatile unsigned int *)(smux + 0x08) = 0u;               /* SIMUTEX CFG */
++			*(volatile unsigned int *)(smux + 0x20) = 0u;               /* SIMUTEX EN */
++			*(volatile unsigned int *)(smux + 0x20) = 1u;
++			*(volatile unsigned int *)(dsi + 0x00) = 0u;                /* DSI_START */
++			*(volatile unsigned int *)(dsi + 0x00) = 1u;
++			for (i = 0; i < 1000000; i++) {
++				if ((*(volatile unsigned int *)(dsi + 0x0c) & 0x80000000u) == 0u) {
++					break;                                              /* DSI_INTSTA busy */
++				}
+ 			}
++			clock_interval_to_deadline(100, NSEC_PER_MSEC, &deadline);
++		} else {
++			clock_interval_to_deadline(1000, NSEC_PER_MSEC, &deadline);
+ 		}
+-		clock_interval_to_deadline(100, NSEC_PER_MSEC, &deadline);
+ 		clock_delay_until(deadline);
+ 	}
+ }
