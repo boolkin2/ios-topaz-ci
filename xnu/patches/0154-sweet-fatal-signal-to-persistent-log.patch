@@ -1,0 +1,30 @@
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+index ca53f9b..85dd61b 100755
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2031,6 +2031,25 @@ build_signal_reason(int signum, const char *procname)
+ static void
+ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum, os_reason_t signal_reason)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * Crash-looping daemons (logd, remoted, configd) die by signal and launchd
++	 * only reports "Too many corpses", with no reason anywhere the persistent
++	 * log can see.  Record the fatal signal and the process name in the ring;
++	 * the ring thread writes it to the darwin partition.
++	 */
++	if (signum == SIGSEGV || signum == SIGABRT || signum == SIGBUS ||
++	    signum == SIGILL || signum == SIGTRAP || signum == SIGKILL) {
++		extern void sweet_log_append(const char *c, int size);
++		char sweet_sig_msg[128];
++		int sweet_sig_len = snprintf(sweet_sig_msg, sizeof(sweet_sig_msg),
++		    "\n[SWEET SIG] %s[%d] signal %d\n",
++		    p->p_name, proc_getpid(p), signum);
++		if (sweet_sig_len > 0) {
++			sweet_log_append(sweet_sig_msg, sweet_sig_len);
++		}
++	}
++#endif
+ 	int prop;
+ 	user_addr_t action = USER_ADDR_NULL;
+ 	proc_t                  sig_proc;
