@@ -1,0 +1,19 @@
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 9893874..679ca5f 100755
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -59,6 +59,14 @@ SweetCPU::start(IOService *provider)
+ 	setCPUNumber(cpu->cpu_id);
+ 
+ 	ml_processor_info_t info = {};
++	/*
++	 * XNU spins in ml_delay_should_spin() only when cpu_idle_latency is
++	 * non-zero, and it derives that from powergate_latency.  Left at zero,
++	 * every 10 us UFS poll and every 50 us USB wait became a thread block,
++	 * i.e. tens of context switches per 4 KiB command - and the panic-time
++	 * log flush could never complete with interrupts disabled.
++	 */
++	info.powergate_latency = 5000;
+ 	info.cpu_id = reinterpret_cast<cpu_id_t>(this);
+ 	info.phys_id = cpu->phys_id;
+ 	info.log_id = cpu->cpu_id;
