@@ -1,0 +1,108 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2199,16 +2199,41 @@
+ 	    get_saved_state_reg(state, 2));
+ 
+ 	switch (code) {
+-	case 2:
++	case 2: {
+ 		/* set cthread */
++		vm_address_t sweet_arg = (vm_address_t)get_saved_state_reg(state, 0);
++		kern_return_t sweet_kr;
+ 		platform_syscall_kprintf("set cthread self.\n");
+-		thread_set_cthread_self(get_saved_state_reg(state, 0));
++		sweet_kr = thread_set_cthread_self(sweet_arg);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			static int sweet_psc2_logged;
++			if (sweet_psc2_logged < 500) {
++				sweet_psc2_logged++;
++				printf("PSC2 tsd 0x%llx kr 0x%x\n",
++				    (unsigned long long)sweet_arg, sweet_kr);
++			}
++		}
++#endif
+ 		break;
+-	case 3:
++	}
++	case 3: {
+ 		/* get cthread */
++		vm_address_t sweet_self;
+ 		platform_syscall_kprintf("get cthread self.\n");
+-		set_saved_state_reg(state, 0, thread_get_cthread_self());
++		sweet_self = thread_get_cthread_self();
++		set_saved_state_reg(state, 0, sweet_self);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			static int sweet_psc3_logged;
++			if (sweet_psc3_logged < 100) {
++				sweet_psc3_logged++;
++				printf("PSC3 cth 0x%llx\n", (unsigned long long)sweet_self);
++			}
++		}
++#endif
+ 		break;
++	}
+ 	case 0: /* I-Cache flush (removed) */
+ 	case 1: /* D-Cache flush (removed) */
+ 	default:
+diff --git a/osfmk/arm64/pcb.c b/osfmk/arm64/pcb.c
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -1100,10 +1100,18 @@
+ 
+ 	if (thread_is_64bit_addr(thread)) {
+ 		if (tsd_base > vm_map_max(thread->map)) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			printf("TSD_CLAMP 0x%llx > 0x%llx\n",
++			    (unsigned long long)tsd_base,
++			    (unsigned long long)vm_map_max(thread->map));
++#endif
+ 			tsd_base = 0ULL;
+ 		}
+ 	} else {
+ 		if (tsd_base > UINT32_MAX) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			printf("TSD_CLAMP32 0x%llx\n", (unsigned long long)tsd_base);
++#endif
+ 			tsd_base = 0ULL;
+ 		}
+ 	}
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -848,6 +848,13 @@
+ 	}
+ 	printf("CRASH %s[%d] sig %d code 0x%llx sub 0x%llx slide 0x%llx mh 0x%llx\n",
+ 	    name, pid, sig, code, subcode, slide, mh);
++	{
++		uint64_t sweet_tp = 0;
++		__asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(sweet_tp));
++		printf("CRASH %s tsd 0x%llx cth 0x%llx\n", name,
++		    (unsigned long long)sweet_tp,
++		    (unsigned long long)thread->machine.cthread_self);
++	}
+ 	if (ss == NULL || !is_saved_state64(ss)) {
+ 		return;
+ 	}
+diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/sweet_libpthread/kern/kern_support.c
+--- a/bsd/pthread/sweet_libpthread/kern/kern_support.c
++++ b/bsd/pthread/sweet_libpthread/kern/kern_support.c
+@@ -593,6 +593,16 @@
+ 		max_tsd_offset = 0;
+ 	}
+ 	pthread_kern->proc_set_pthread_tsd_offset(p, data.tsd_offset);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		static int sweet_btr_logged;
++		if (sweet_btr_logged < 500) {
++			sweet_btr_logged++;
++			printf("BTR pthsize %d tsd_off %u max_tsd %u\n",
++			    pthsize, data.tsd_offset, max_tsd_offset);
++		}
++	}
++#endif
+ 
+ 	if (data.dispatch_queue_offset > max_tsd_offset) {
+ 		data.dispatch_queue_offset = 0;
