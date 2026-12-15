@@ -1,0 +1,196 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1816,6 +1816,8 @@
+ static volatile uint64_t sweet_log_total;
+ static int sweet_log_chan;
+ static int sweet_log_started;
++static uint64_t sweet_log_seq;
++static uint64_t sweet_log_flushed;
+ 
+ void
+ sweet_log_append(const char *c, int size)
+@@ -1830,34 +1832,41 @@
+ 	}
+ }
+ 
+-void
+-sweet_log_flush_now(void)
++/* Persist the ring bytes added since the last successful flush. */
++static int
++sweet_log_flush_blocks(void)
+ {
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+ 	uint64_t total = sweet_log_total;
+-	uint64_t pos = (total >= SWEET_LOG_SIZE) ? total - SWEET_LOG_SIZE : 0;
+-	uint64_t seq = 0xffffffffu;
++	uint64_t flushed = sweet_log_flushed;
++	uint64_t pos = (total - flushed >= SWEET_LOG_SIZE) ?
++	    total - SWEET_LOG_SIZE : flushed;
++	uint64_t p = pos & ~(uint64_t)4095u;
++	uint64_t end = (total + 4095u) & ~(uint64_t)4095u;
+ 	uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
+ 	int error = 0;
+ 
+-	if (!su.ready || !su.writable) {
+-		return;
++	if (!su.ready || !su.writable || total == flushed) {
++		return 0;
+ 	}
+ 	lck_mtx_lock(&sweet_ufs_lock);
+-	while (pos < total && !error) {
+-		uint32_t off = (uint32_t)(pos % SWEET_LOG_SIZE);
+-		uint32_t blk = off / 4096u;
+-		uint32_t n = (uint32_t)(SWEET_LOG_SIZE - (uint64_t)blk * 4096u);
+-		if (n > BOUNCE_SIZE) {
+-			n = BOUNCE_SIZE;
+-		}
+-		n &= ~4095u;
+-		if (n == 0) {
++	while (p < end && !error) {
++		uint32_t blk = (uint32_t)((p % SWEET_LOG_SIZE) / 4096u);
++		uint32_t nblk = (uint32_t)((end - p) >> 12);
++		uint32_t maxblk = (uint32_t)(SWEET_LOG_SIZE / 4096u) - blk;
++		if (nblk > maxblk) {
++			nblk = maxblk;
++		}
++		if (nblk > BOUNCE_SIZE / 4096u) {
++			nblk = BOUNCE_SIZE / 4096u;
++		}
++		if (nblk == 0) {
+ 			break;
+ 		}
+-		memcpy(bounce, sweet_log_ring + (uint64_t)blk * 4096u, n);
+-		error = sweet_ufs_transfer_blocks(base + 1u + blk, n / 4096u, true);
+-		pos += (uint64_t)n;
++		memcpy(bounce, sweet_log_ring + (uint64_t)blk * 4096u,
++		    (size_t)nblk * 4096u);
++		error = sweet_ufs_transfer_blocks(base + 1u + blk, nblk, true);
++		p += (uint64_t)nblk * 4096u;
+ 	}
+ 	if (!error) {
+ 		struct sweet_log_header h;
+@@ -1866,75 +1875,41 @@
+ 		h.version = 1;
+ 		h.size = SWEET_LOG_SIZE;
+ 		h.total = total;
+-		h.seq = seq;
++		h.seq = ++sweet_log_seq;
+ 		memset(bounce, 0, 4096);
+ 		memcpy(bounce, &h, sizeof(h));
+-		(void)sweet_ufs_transfer_blocks(base, 1, true);
++		error = sweet_ufs_transfer_blocks(base, 1, true);
++		if (!error && total > sweet_log_flushed) {
++			sweet_log_flushed = total;
++		}
+ 	}
+ 	lck_mtx_unlock(&sweet_ufs_lock);
++	return error;
++}
++
++void
++sweet_log_flush_now(void)
++{
++	(void)sweet_log_flush_blocks();
+ }
+ 
+ static void
+ sweet_log_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+-	uint64_t flushed = 0;
+-	uint64_t seq = 0;
+-	uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
+ 
+ 	printf("SWEET LOG: console log at partition block 0x%llx (%u KiB)\n",
+ 	    base, (unsigned)((SWEET_LOG_BLOCKS * 4096u) >> 10));
+ 	for (;;) {
+-		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz);
+-		uint64_t total = sweet_log_total;
+-		if (total == flushed) {
++		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog",
++		    hz > 10 ? hz / 10 : 1);
++		if (sweet_log_total == sweet_log_flushed) {
+ 			continue;
+ 		}
+-		uint64_t pos = (total - flushed >= SWEET_LOG_SIZE) ?
+-		    total - SWEET_LOG_SIZE : flushed;
+-		/* Only the 4 KiB blocks holding new bytes: the old loop always
+-		 * started at the block of `pos` and rewrote a full 1 MiB bounce on
+-		 * every flush (once a second while the console is busy). */
+-		uint64_t p = pos & ~(uint64_t)4095u;
+-		uint64_t end = (total + 4095u) & ~(uint64_t)4095u;
+-		int error = 0;
+-		lck_mtx_lock(&sweet_ufs_lock);
+-		while (p < end && !error) {
+-			uint32_t blk = (uint32_t)((p % SWEET_LOG_SIZE) / 4096u);
+-			uint32_t nblk = (uint32_t)((end - p) >> 12);
+-			uint32_t maxblk = (uint32_t)(SWEET_LOG_SIZE / 4096u) - blk;
+-			if (nblk > maxblk) {
+-				nblk = maxblk;
+-			}
+-			if (nblk > BOUNCE_SIZE / 4096u) {
+-				nblk = BOUNCE_SIZE / 4096u;
+-			}
+-			if (nblk == 0) {
+-				break;
+-			}
+-			memcpy(bounce, sweet_log_ring + (uint64_t)blk * 4096u,
+-			    (size_t)nblk * 4096u);
+-			error = sweet_ufs_transfer_blocks(base + 1u + blk, nblk, true);
+-			p += (uint64_t)nblk * 4096u;
+-		}
+-		if (!error) {
+-			struct sweet_log_header h;
+-			memset(&h, 0, sizeof(h));
+-			memcpy(h.magic, "SWEETLOG", 8);
+-			h.version = 1;
+-			h.size = SWEET_LOG_SIZE;
+-			h.total = total;
+-			h.seq = ++seq;
+-			memset(bounce, 0, 4096);
+-			memcpy(bounce, &h, sizeof(h));
+-			error = sweet_ufs_transfer_blocks(base, 1, true);
+-		}
+-		lck_mtx_unlock(&sweet_ufs_lock);
+-		if (error) {
+-			printf("SWEET LOG: write failed (%d)\n", error);
++		if (sweet_log_flush_blocks() != 0) {
++			printf("SWEET LOG: write failed\n");
+ 			return;
+ 		}
+-		flushed = total;
+ 	}
+ }
+ 
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -158,6 +158,27 @@
+ #endif
+ 	unix_syscall_kprintf("code %d (pid %d - %s, tid %lld)\n", code,
+ 	    pid, proc->p_comm, thread_tid(current_thread()));
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		/* Diagnostic trace (boot-arg sweetdiag=1): every syscall launchd
++		 * enters is persisted before the call runs, so a hang inside the
++		 * kernel still leaves the last syscall on the partition. */
++		static int sweet_diag = -1;
++		if (__improbable(sweet_diag < 0)) {
++			sweet_diag = 0;
++			PE_parse_boot_argn("sweetdiag", &sweet_diag, sizeof(sweet_diag));
++		}
++		if (__improbable(sweet_diag && pid == 1)) {
++			extern void sweet_log_flush_now(void);
++			printf("P1S %d %llx %llx %llx %llx\n", (int)code,
++			    (unsigned long long)uthread->uu_arg[0],
++			    (unsigned long long)uthread->uu_arg[1],
++			    (unsigned long long)uthread->uu_arg[2],
++			    (unsigned long long)uthread->uu_arg[3]);
++			sweet_log_flush_now();
++		}
++	}
++#endif
+ 
+ #if CONFIG_MACF
+ 	if (__improbable(proc_syscall_filter_mask(proc) != NULL && !bitstr_test(proc_syscall_filter_mask(proc), syscode))) {
