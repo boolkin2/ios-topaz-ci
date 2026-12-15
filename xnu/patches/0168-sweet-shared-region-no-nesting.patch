@@ -1,0 +1,27 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -2377,8 +2377,9 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	/* SWEET: allow the task-level mapping to carry writable/COW protections
+ 	 * for the shared cache's writable data.  The writable ranges are
+-	 * converted to private COW mappings by the helper below. */
+-	cur_prot = VM_PROT_READ;
++	 * converted to private COW mappings by the helper below.  The outer
++	 * mapping also needs EXECUTE because pmap nesting is disabled below. */
++	cur_prot = VM_PROT_READ | VM_PROT_EXECUTE;
+ 	max_prot = VM_PROT_ALL;
+ 	vmk_flags.vmf_permanent = false;
+ #endif
+@@ -2432,6 +2433,11 @@
+ 
+ 	/* The pmap-nesting is triggered by the "vmkf_nested_pmap" flag. */
+ 	vmk_flags.vmkf_nested_pmap = true;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* SWEET: use per-task mappings instead of pmap nesting.  The nested pmap
++	 * bypasses the task-level COW for the shared cache writable data. */
++	vmk_flags.vmkf_nested_pmap = false;
++#endif
+ 	vmk_flags.vm_tag = VM_MEMORY_SHARED_PMAP;
+ 
+ 	/*
