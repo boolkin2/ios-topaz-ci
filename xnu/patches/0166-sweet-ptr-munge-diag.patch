@@ -1,0 +1,47 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5856,6 +5856,11 @@
+ 		entropy[0] &= ~(0xffull << 8);
+ 	}
+ 
++	if (strcmp(key, PTR_MUNGE_KEY) == 0) {
++		printf("PTRMUNGE %d 0x%llx\n", proc_getpid(current_proc()),
++		    (unsigned long long)entropy[0]);
++	}
++
+ 	int len = scnprintf(str, sizeof(str), "%s0x%llx", key, entropy[0]);
+ 	size_t remaining = sizeof(str) - len;
+ 	for (int i = 1; i < values && remaining > 0; ++i) {
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -822,6 +822,7 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <vm/vm_shared_region.h>
++#include <vm/vm_map.h>
+ #include <arm/thread.h>
+ 
+ /*
+@@ -854,6 +855,20 @@
+ 		printf("CRASH %s tsd 0x%llx cth 0x%llx\n", name,
+ 		    (unsigned long long)sweet_tp,
+ 		    (unsigned long long)thread->machine.cthread_self);
++		if (sweet_tp >= 0xe0) {
++			uint64_t sweet_pth = sweet_tp - 0xe0;
++			uint64_t sweet_self = 0, sweet_token = 0;
++			int sweet_self_ok = (copyin((user_addr_t)sweet_pth, &sweet_self,
++			    sizeof(sweet_self)) == 0);
++			int sweet_token_ok = (copyin((user_addr_t)(0x1e1d316f8ULL + slide),
++			    &sweet_token, sizeof(sweet_token)) == 0);
++			printf("CRASH %s pth 0x%llx self 0x%llx token 0x%llx calc 0x%llx ok %d/%d mapsz 0x%x\n",
++			    name, (unsigned long long)sweet_pth,
++			    (unsigned long long)sweet_self, (unsigned long long)sweet_token,
++			    (unsigned long long)(sweet_self ^ sweet_token),
++			    sweet_self_ok, sweet_token_ok,
++			    (unsigned int)VM_MAP_PAGE_SIZE(task->map));
++		}
+ 	}
+ 	if (ss == NULL || !is_saved_state64(ss)) {
+ 		return;
