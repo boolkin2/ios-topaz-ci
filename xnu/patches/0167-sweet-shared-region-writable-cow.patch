@@ -1,0 +1,137 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -283,6 +283,77 @@
+ 	return sr_map;
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#define SWEET_SHARED_REGION_MAX_WRITABLE 64
++
++void
++sweet_shared_region_make_writable_private(vm_map_t map, vm_shared_region_t shared_region)
++{
++	vm_map_t sr_map;
++	vm_map_entry_t entry;
++	vm_map_offset_t base;
++	vm_map_offset_t starts[SWEET_SHARED_REGION_MAX_WRITABLE];
++	vm_map_offset_t ends[SWEET_SHARED_REGION_MAX_WRITABLE];
++	unsigned int n = 0;
++	unsigned int overflow = 0;
++
++	if (shared_region == NULL || map == VM_MAP_NULL) {
++		return;
++	}
++	sr_map = vm_shared_region_vm_map(shared_region);
++	if (sr_map == VM_MAP_NULL) {
++		return;
++	}
++
++	base = (vm_map_offset_t)shared_region->sr_base_address;
++	vm_map_lock_read(sr_map);
++	for (entry = vm_map_first_entry(sr_map);
++	    entry != vm_map_to_entry(sr_map);
++	    entry = entry->vme_next) {
++		if (entry->is_sub_map || entry->vme_start == entry->vme_end) {
++			continue;
++		}
++		if ((entry->protection & VM_PROT_WRITE) == 0) {
++			continue;
++		}
++		if (n < SWEET_SHARED_REGION_MAX_WRITABLE) {
++			starts[n] = base + entry->vme_start;
++			ends[n] = base + entry->vme_end;
++			n++;
++		} else {
++			overflow++;
++		}
++	}
++	vm_map_unlock_read(sr_map);
++	if (n == 0) {
++		return;
++	}
++
++	{
++		static unsigned int sweet_wr_logs;
++		if (sweet_wr_logs < 20) {
++			sweet_wr_logs++;
++			printf("SWEETWR map=%p base=0x%llx n=%u overflow=%u first=0x%llx:0x%llx\n",
++			    (void *)VM_KERNEL_ADDRPERM(map),
++			    (unsigned long long)base, n, overflow,
++			    (unsigned long long)starts[0],
++			    (unsigned long long)ends[0]);
++		}
++	}
++
++	for (unsigned int i = 0; i < n; i++) {
++		kern_return_t kr;
++		kr = vm_map_protect(map, starts[i], ends[i],
++		    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
++		if (kr != KERN_SUCCESS) {
++			printf("SWEETWR protect 0x%llx:0x%llx failed kr=0x%x\n",
++			    (unsigned long long)starts[i],
++			    (unsigned long long)ends[i], (unsigned int)kr);
++		}
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ /*
+  * Set the shared region the process should use.
+  * A NULL new shared region means that we just want to release the old
+@@ -2303,6 +2374,15 @@
+ 		vmk_flags.vmf_permanent = true;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* SWEET: allow the task-level mapping to carry writable/COW protections
++	 * for the shared cache's writable data.  The writable ranges are
++	 * converted to private COW mappings by the helper below. */
++	cur_prot = VM_PROT_READ;
++	max_prot = VM_PROT_ALL;
++	vmk_flags.vmf_permanent = false;
++#endif
++
+ 	/*
+ 	 * Start mapping the shared region's VM sub map into the task's VM map.
+ 	 */
+@@ -2455,6 +2535,12 @@
+ 		vm_shared_region_set(task, NULL);
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (kr == KERN_SUCCESS) {
++		sweet_shared_region_make_writable_private(map, shared_region);
++	}
++#endif
++
+ 	SHARED_REGION_TRACE_DEBUG(
+ 		("shared_region: enter(%p,%p,%p,%d,%d,%d,%d,%d) <- 0x%x\n",
+ 		(void *)VM_KERNEL_ADDRPERM(map),
+diff --git a/osfmk/vm/vm_shared_region.h b/osfmk/vm/vm_shared_region.h
+--- a/osfmk/vm/vm_shared_region.h
++++ b/osfmk/vm/vm_shared_region.h
+@@ -356,6 +356,8 @@
+     mach_vm_offset_t,
+     memory_object_control_t,
+     vm_prot_t);
++extern void sweet_shared_region_make_writable_private(vm_map_t map,
++    vm_shared_region_t shared_region);
+ extern void vm_shared_region_pivot(void);
+ extern void vm_shared_region_reslide_stale(boolean_t driverkit);
+ #if __has_feature(ptrauth_calls)
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -2745,6 +2745,11 @@
+ 
+ 	/* map the file(s) into that shared region's submap */
+ 	kr = vm_shared_region_map_file(shared_region, files_count, sr_file_mappings);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (kr == KERN_SUCCESS) {
++		sweet_shared_region_make_writable_private(current_map(), shared_region);
++	}
++#endif
+ 	if (kr != KERN_SUCCESS) {
+ 		SHARED_REGION_TRACE_ERROR(("shared_region: %p [%d(%s)] map(): "
+ 		    "vm_shared_region_map_file() failed kr=0x%x\n",
