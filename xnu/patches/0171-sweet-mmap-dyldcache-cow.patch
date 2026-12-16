@@ -1,0 +1,72 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -2326,18 +2326,6 @@
+ 	vm_prot_t               cur_prot, max_prot;
+ 	vm_map_kernel_flags_t   vmk_flags;
+ 
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	/*
+-	 * SWEET: dyld is started with DYLD_SHARED_REGION=private (see
+-	 * kern_exec.c).  Do not pre-map the empty shared region into the task:
+-	 * dyld's shared_region_check_np() then fails for the empty region and its
+-	 * forcePrivate path cannot remove the stale mapping, so the private mmap
+-	 * of the cache conflicts.  With no mapping at all, dyld maps the
+-	 * whole cache with MAP_PRIVATE at SHARED_REGION_BASE.
+-	 */
+-	return KERN_SUCCESS;
+-#endif
+-
+ 	SHARED_REGION_TRACE_DEBUG(
+ 		("shared_region: -> "
+ 		"enter(map=%p,task=%p,root=%p,cpu=<%d,%d>,64bit=%d,driverkit=%d)\n",
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -116,6 +116,9 @@
+ #include <mach-o/loader.h>
+ 
+ #include <machine/machine_routines.h>
++#if defined(__arm64__)
++#include <pexpert/arm64/board_config.h>
++#endif
+ 
+ #include <kern/cpu_number.h>
+ #include <kern/host.h>
+@@ -895,6 +898,36 @@
+ 			goto map_file_retry;
+ 		}
+ 	}
++
++#if defined(SWEET) || defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * SWEET: the writable pages of the dyld shared cache (the .dylddata
++	 * mapping) lose their COW writes: __pthread_ptr_munge_token and
++	 * _malloc_zones revert to the file contents.  For private cache mappings
++	 * make the writable mapping an explicit copy object, the same way dyld
++	 * handles __DATA_CONST.  Only the writable (non-executable) cache mapping
++	 * is affected; read-only code stays a normal file mapping.
++	 */
++	if (result == KERN_SUCCESS && !mapanon && docow && vp != NULLVP &&
++	    (prot & VM_PROT_WRITE) != 0 && (prot & VM_PROT_EXECUTE) == 0) {
++		boolean_t is_cache = (vnode_isdyldsharedcache(vp) != 0);
++		if (!is_cache && user_addr >= 0x180000000ULL && user_addr < 0x220000000ULL) {
++			is_cache = TRUE;
++		}
++		if (is_cache) {
++			kern_return_t kr2;
++			static int sweet_mmap_cow_logged;
++			kr2 = vm_map_protect(user_map, user_addr, user_addr + user_size,
++			    prot | VM_PROT_COPY, FALSE);
++			if (sweet_mmap_cow_logged < 8) {
++				sweet_mmap_cow_logged++;
++				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x -> 0x%x\n",
++				    (unsigned long long)user_addr,
++				    (unsigned long long)user_size, prot, kr2);
++			}
++		}
++	}
++#endif
+ 
+ 	if (!mapanon) {
+ 		(void)vnode_put(vp);
