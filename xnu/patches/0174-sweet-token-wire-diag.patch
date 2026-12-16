@@ -1,17 +1,20 @@
 diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/sweet_libpthread/kern/kern_support.c
 --- a/bsd/pthread/sweet_libpthread/kern/kern_support.c
 +++ b/bsd/pthread/sweet_libpthread/kern/kern_support.c
-@@ -78,6 +78,9 @@
+@@ -78,6 +78,12 @@
  #include <mach/mach_types.h>
  #include <mach/semaphore.h>
  #include <mach/sync_policy.h>
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <sys/proc_internal.h>
 +#include <vm/vm_map.h>
++extern kern_return_t vm_map_wire_external(vm_map_t, vm_map_offset_t,
++    vm_map_offset_t, vm_prot_t, boolean_t);
 +#endif
  #include <mach/task.h>
  #include <mach/vm_prot.h>
  #include <kern/kern_types.h>
-@@ -527,6 +530,47 @@
+@@ -527,6 +533,47 @@
  	__builtin_unreachable();
  }
  
@@ -59,7 +62,7 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
  /**
   * bsdthread_register system call.  Performs per-process setup.  Responsible for
   * returning capabilitiy bits to userspace and receiving userspace function addresses.
-@@ -600,6 +644,23 @@
+@@ -600,6 +647,23 @@
  			sweet_btr_logged++;
  			printf("BTR pthsize %d tsd_off %u max_tsd %u\n",
  			    pthsize, data.tsd_offset, max_tsd_offset);
@@ -78,7 +81,7 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
 +			if (sweet_btr_tok_logged < 40) {
 +				sweet_btr_tok_logged++;
 +				printf("SWEET BTR token %s ci=%d tok=0x%llx wire=0x%x\n",
-+				    p->p_name, ci, (unsigned long long)tok, wkr);
++				    p->p_name, ci, (unsigned long long)tok, (unsigned)wkr);
 +			}
  		}
  	}
@@ -107,7 +110,7 @@ diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
 +				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x read=0x%x cow=0x%x wire=0x%x\n",
  				    (unsigned long long)user_addr,
 -				    (unsigned long long)user_size, prot, kr_read, kr_cow);
-+				    (unsigned long long)user_size, prot, kr_read, kr_cow, kr_wire);
++				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow, (unsigned)kr_wire);
  			}
  		}
  	}
