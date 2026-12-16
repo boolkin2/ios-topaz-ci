@@ -1,0 +1,317 @@
+diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
+--- a/bsd/pthread/pthread_shims.c
++++ b/bsd/pthread/pthread_shims.c
+@@ -55,6 +55,11 @@
+ #include <vm/vm_map.h>
+ #include <vm/vm_protos.h>
+ #include <kern/kcdata.h>
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <arm/thread.h>
++#include <mach/thread_status.h>
++#include <mach/vm_param.h>
++#endif
+ 
+ /* version number of the in-kernel shims given to pthread.kext */
+ #define PTHREAD_SHIMS_VERSION 1
+@@ -339,26 +344,160 @@
+ 	return pthread_functions->bsdthread_create(p, uap->func, uap->func_arg, uap->stack, uap->pthread, uap->flags, retval);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * AD10 0176: read-only samples for this iOS 16.7.16 arm64 cache only.
++ * A: successful registration, B: protection of the malloc zone array,
++ * C: current thread at proc_prepareexit (not necessarily the fault thread).
++ * No global "last process" state. Group offline by boot, pid, pv and tid.
++ */
++#define SWEET_ABC_START   0x1d1b9a724ULL
++#define SWEET_ABC_WQ      0x1d1b9a718ULL
++#define SWEET_ABC_MAX     0x55214000ULL /* cache header maxSlide, offset 0xf0 */
++#define SWEET_ABC_ZONE_LR 0x1945604ccULL
++#define SWEET_ABC_TOKEN   0x1e1d316f8ULL
++#define SWEET_ABC_ZONES   0x1e1d31378ULL
++#define SWEET_ABC_COUNT   0x1e1d31518ULL
++
++void sweet_abc_b(proc_t, user_addr_t);
++void sweet_abc_c(proc_t, int);
++
++static boolean_t
++sweet_abc_wanted(proc_t p)
++{
++	/* MAXCOMLEN truncates init_featureflags. mount is the control. */
++	return strcmp(p->p_comm, "init_featureflag") == 0 ||
++	       strcmp(p->p_comm, "auearlyboot") == 0 ||
++	       strcmp(p->p_comm, "mount") == 0;
++}
++
++/* Validate before adding; copyin is still authoritative for actual mappings. */
++static int
++sweet_abc_read(uint64_t base, uint64_t off, void *dst, size_t len)
++{
++	const uint64_t limit = MACH_VM_MAX_ADDRESS;
++	if (base == 0 || base >= limit || off >= limit - base ||
++	    len > limit - base - off) {
++		return 0;
++	}
++	return copyin((user_addr_t)(base + off), dst, len) == 0;
++}
++
++static void
++sweet_abc_sample(proc_t p, char stage, uint64_t ts, uint64_t wq,
++    user_addr_t addr, int sig)
++{
++	uint64_t slide = 0;
++	const char *skip = NULL;
++	thread_t th = current_thread();
++	if (ts != p->p_threadstart || wq != p->p_wqthread) {
++		skip = "pair_mismatch";
++	} else if (ts < SWEET_ABC_START || wq < SWEET_ABC_WQ) {
++		skip = "below_base";
++	} else {
++		slide = ts - SWEET_ABC_START;
++		if (slide != wq - SWEET_ABC_WQ || slide > SWEET_ABC_MAX ||
++		    (slide & 0x3fffULL) != 0) {
++			skip = "bad_slide";
++		}
++	}
++	if (skip != NULL) {
++		/* Unrelated mprotect calls before registration are not B. */
++		if (stage != 'B') {
++			printf("SWEET ABC %c %s pid=%d pv=%d tid=%llu slok=0 skip=%s\n",
++			    stage, p->p_comm, proc_getpid(p), proc_pidversion(p),
++			    (unsigned long long)thread_tid(th), skip);
++		}
++		return;
++	}
++	if (stage == 'B') {
++		arm_saved_state_t *ss = find_user_regs(th);
++		if (ss == NULL || !is_saved_state64(ss) ||
++		    get_saved_state_lr(ss) != SWEET_ABC_ZONE_LR + slide) {
++			return;
++		}
++		/* Do NOT filter on addr, zone count or the results of copyin. */
++	}
++
++	uint64_t tp, pth = 0, signature = 0, local = 0, global = 0, zones = 0;
++	uint32_t count = 0;
++	int so = 0, co = 0;
++	__asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(tp));
++	if (p->p_pth_tsd_offset == 0xe0 && p->p_pthsize >= 0x120 &&
++	    tp > 0xe0 && tp < MACH_VM_MAX_ADDRESS && (tp & 7) == 0) {
++		pth = tp - 0xe0;
++		so = sweet_abc_read(pth, 0, &signature, sizeof(signature));
++		co = sweet_abc_read(pth, 0x118, &local, sizeof(local));
++	}
++	int go = sweet_abc_read(SWEET_ABC_TOKEN, slide, &global, sizeof(global));
++	int zo = sweet_abc_read(SWEET_ABC_ZONES, slide, &zones, sizeof(zones));
++	int no = sweet_abc_read(SWEET_ABC_COUNT, slide, &count, sizeof(count));
++	const char *zc = !zo ? "unreadable" : zones == 0 ? "NULL" :
++	    zones == 0xdeaddeaddeaddeadULL ? "DEAD" : "other";
++	/* rd bits in order: signature, thread copy, global, zones, count.
++	 * -1 is unavailable, not a mismatch. Ignore nz when rd[4] is zero. */
++	printf("SWEET ABC %c %s pid=%d pv=%d tid=%llu slok=1 rd=%d%d%d%d%d "
++	    "sc=%d sg=%d t0=%d zones=%s nz=%u eq=%d sig=%d\n",
++	    stage, p->p_comm, proc_getpid(p), proc_pidversion(p),
++	    (unsigned long long)thread_tid(th), so, co, go, zo, no,
++	    so && co ? (signature ^ pth) == local : -1,
++	    so && go ? (signature ^ pth) == global : -1,
++	    go ? global == 0 : -1, zc, count,
++	    stage == 'B' && zo ? (uint64_t)addr == zones : -1, sig);
++}
++
++static void
++sweet_abc_a(proc_t p, user_addr_t ts, user_addr_t wq)
++{
++	if (sweet_abc_wanted(p)) {
++		sweet_abc_sample(p, 'A', ts, wq, 0, -1);
++	}
++}
++
++void
++sweet_abc_b(proc_t p, user_addr_t addr)
++{
++	if (sweet_abc_wanted(p)) {
++		sweet_abc_sample(p, 'B', p->p_threadstart, p->p_wqthread, addr, -1);
++	}
++}
++
++void
++sweet_abc_c(proc_t p, int sig)
++{
++	if (sweet_abc_wanted(p)) {
++		sweet_abc_sample(p, 'C', p->p_threadstart, p->p_wqthread, 0, sig);
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ int
+ bsdthread_register(struct proc *p, struct bsdthread_register_args *uap, __unused int32_t *retval)
+ {
+ 	kern_return_t kr;
++	int error;
+ 	static_assert(offsetof(struct bsdthread_register_args, threadstart) + sizeof(user_addr_t) ==
+ 	    offsetof(struct bsdthread_register_args, wqthread));
+ 	kr = machine_thread_function_pointers_convert_from_user(current_thread(), &uap->threadstart, 2);
+ 	assert(kr == KERN_SUCCESS);
+ 
+ 	if (pthread_functions->version >= 1) {
+-		return pthread_functions->bsdthread_register2(p, uap->threadstart,
++		error = pthread_functions->bsdthread_register2(p, uap->threadstart,
+ 		           uap->wqthread, uap->flags, uap->stack_addr_hint,
+ 		           uap->targetconc_ptr, uap->dispatchqueue_offset,
+ 		           uap->tsd_offset, retval);
+ 	} else {
+-		return pthread_functions->bsdthread_register(p, uap->threadstart,
++		error = pthread_functions->bsdthread_register(p, uap->threadstart,
+ 		           uap->wqthread, uap->flags, uap->stack_addr_hint,
+ 		           uap->targetconc_ptr, uap->dispatchqueue_offset,
+ 		           retval);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (kr == KERN_SUCCESS && error == 0) {
++		sweet_abc_a(p, uap->threadstart, uap->wqthread);
++	}
++#endif
++	return error;
+ }
+ 
+ int
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -1118,6 +1118,13 @@
+ 	AUDIT_ARG(len, uap->len);
+ 	AUDIT_ARG(value32, uap->prot);
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* Observe even a bad array address, before alignment/range checks. */
++	if (uap->prot == VM_PROT_READ) {
++		extern void sweet_abc_b(proc_t, user_addr_t);
++		sweet_abc_b(p, (user_addr_t)uap->addr);
++	}
++#endif
+ 	user_map = current_map();
+ 	user_addr = (mach_vm_offset_t) uap->addr;
+ 	user_size = (mach_vm_size_t) uap->len;
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1882,6 +1882,14 @@
+ 	int kr = 0;
+ 	int create_corpse = FALSE;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* Include the normal exit of the control, not just SA_CORE exits. */
++	if (p == current_proc()) {
++		extern void sweet_abc_c(proc_t, int);
++		sweet_abc_c(p, WTERMSIG(rv));
++	}
++#endif
++
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5935,11 +5935,6 @@
+ 		entropy[0] &= ~(0xffull << 8);
+ 	}
+ 
+-	if (strcmp(key, PTR_MUNGE_KEY) == 0) {
+-		printf("PTRMUNGE %d 0x%llx\n", proc_getpid(current_proc()),
+-		    (unsigned long long)entropy[0]);
+-	}
+-
+ 	int len = scnprintf(str, sizeof(str), "%s0x%llx", key, entropy[0]);
+ 	size_t remaining = sizeof(str) - len;
+ 	for (int i = 1; i < values && remaining > 0; ++i) {
+diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/sweet_libpthread/kern/kern_support.c
+--- a/bsd/pthread/sweet_libpthread/kern/kern_support.c
++++ b/bsd/pthread/sweet_libpthread/kern/kern_support.c
+@@ -527,20 +527,6 @@
+ 	__builtin_unreachable();
+ }
+ 
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-/*
+- * SWEET diagnostic: selected processes run the dyld cache privately at
+- * unslid addresses (slide 0).  The 16K page at 0x1e1d30000 holds
+- * _malloc_zones (0x1e1d31378) and __pthread_ptr_munge_token (0x1e1d316f8).
+- * At bsdthread_register, probe the unslid token address (mapped only for the
+- * private-cache processes), read the token.  No process name is needed;
+- * shared-region processes do not have this per-exec token at this address.
+- */
+-#define SWEET_TOKEN_ADDR 0x1e1d316f8ULL
+-#define SWEET_TOKEN_PAGE 0x1e1d30000ULL
+-#define SWEET_PAGE_SIZE 0x4000ULL
+-#endif
+-
+ /**
+  * bsdthread_register system call.  Performs per-process setup.  Responsible for
+  * returning capabilitiy bits to userspace and receiving userspace function addresses.
+@@ -607,33 +593,6 @@
+ 		max_tsd_offset = 0;
+ 	}
+ 	pthread_kern->proc_set_pthread_tsd_offset(p, data.tsd_offset);
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	{
+-		static int sweet_btr_logged;
+-		if (sweet_btr_logged < 500) {
+-			sweet_btr_logged++;
+-			printf("BTR pthsize %d tsd_off %u max_tsd %u\n",
+-			    pthsize, data.tsd_offset, max_tsd_offset);
+-		}
+-		{
+-			static int sweet_btr_tok_logged;
+-			static int sweet_btr_probe_fail_logged;
+-			uint64_t tok = 0;
+-			int ci;
+-			ci = copyin((user_addr_t)SWEET_TOKEN_ADDR, &tok, sizeof(tok));
+-			if (ci == 0) {
+-				if (sweet_btr_tok_logged < 200) {
+-					sweet_btr_tok_logged++;
+-					printf("SWEET BTR token ci=%d tok=0x%llx\n",
+-					    ci, (unsigned long long)tok);
+-				}
+-			} else if (sweet_btr_probe_fail_logged < 5) {
+-				sweet_btr_probe_fail_logged++;
+-				printf("SWEET BTR token probe-fail ci=%d\n", ci);
+-			}
+-		}
+-	}
+-#endif
+ 
+ 	if (data.dispatch_queue_offset > max_tsd_offset) {
+ 		data.dispatch_queue_offset = 0;
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -849,27 +849,6 @@
+ 	}
+ 	printf("CRASH %s[%d] sig %d code 0x%llx sub 0x%llx slide 0x%llx mh 0x%llx\n",
+ 	    name, pid, sig, code, subcode, slide, mh);
+-	{
+-		uint64_t sweet_tp = 0;
+-		__asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(sweet_tp));
+-		printf("CRASH %s tsd 0x%llx cth 0x%llx\n", name,
+-		    (unsigned long long)sweet_tp,
+-		    (unsigned long long)thread->machine.cthread_self);
+-		if (sweet_tp >= 0xe0) {
+-			uint64_t sweet_pth = sweet_tp - 0xe0;
+-			uint64_t sweet_self = 0, sweet_token = 0;
+-			int sweet_self_ok = (copyin((user_addr_t)sweet_pth, &sweet_self,
+-			    sizeof(sweet_self)) == 0);
+-			int sweet_token_ok = (copyin((user_addr_t)(0x1e1d316f8ULL + slide),
+-			    &sweet_token, sizeof(sweet_token)) == 0);
+-			printf("CRASH %s pth 0x%llx self 0x%llx token 0x%llx calc 0x%llx ok %d/%d mapsz 0x%x\n",
+-			    name, (unsigned long long)sweet_pth,
+-			    (unsigned long long)sweet_self, (unsigned long long)sweet_token,
+-			    (unsigned long long)(sweet_self ^ sweet_token),
+-			    sweet_self_ok, sweet_token_ok,
+-			    (unsigned int)VM_MAP_PAGE_SIZE(task->map));
+-		}
+-	}
+ 	if (ss == NULL || !is_saved_state64(ss)) {
+ 		return;
+ 	}
