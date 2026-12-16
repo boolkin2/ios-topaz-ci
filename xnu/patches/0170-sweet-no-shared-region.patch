@@ -1,0 +1,22 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -2326,6 +2326,18 @@
+ 	vm_prot_t               cur_prot, max_prot;
+ 	vm_map_kernel_flags_t   vmk_flags;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * SWEET: dyld is started with DYLD_SHARED_REGION=private (see
++	 * kern_exec.c).  Do not pre-map the empty shared region into the task:
++	 * dyld's shared_region_check_np() then fails for the empty region and its
++	 * forcePrivate path cannot remove the stale mapping, so the private mmap
++	 * of the cache conflicts.  With no mapping at all, dyld maps the
++	 * whole cache with MAP_PRIVATE at SHARED_REGION_BASE.
++	 */
++	return KERN_SUCCESS;
++#endif
++
+ 	SHARED_REGION_TRACE_DEBUG(
+ 		("shared_region: -> "
+ 		"enter(map=%p,task=%p,root=%p,cpu=<%d,%d>,64bit=%d,driverkit=%d)\n",
