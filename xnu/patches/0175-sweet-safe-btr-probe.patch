@@ -1,0 +1,74 @@
+diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/sweet_libpthread/kern/kern_support.c
+--- a/bsd/pthread/sweet_libpthread/kern/kern_support.c
++++ b/bsd/pthread/sweet_libpthread/kern/kern_support.c
+@@ -78,11 +78,6 @@
+ #include <mach/mach_types.h>
+ #include <mach/semaphore.h>
+ #include <mach/sync_policy.h>
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-#include <vm/vm_map.h>
+-extern kern_return_t vm_map_wire_external(vm_map_t, vm_map_offset_t,
+-    vm_map_offset_t, vm_prot_t, boolean_t);
+-#endif
+ #include <mach/task.h>
+ #include <mach/vm_prot.h>
+ #include <kern/kern_types.h>
+@@ -538,8 +533,8 @@
+  * unslid addresses (slide 0).  The 16K page at 0x1e1d30000 holds
+  * _malloc_zones (0x1e1d31378) and __pthread_ptr_munge_token (0x1e1d316f8).
+  * At bsdthread_register, probe the unslid token address (mapped only for the
+- * private-cache processes), read the token and wire the page.  No process
+- * name is needed; shared-region processes do not have this unslid mapping.
++ * private-cache processes), read the token.  No process name is needed;
++ * shared-region processes do not have this per-exec token at this address.
+  */
+ #define SWEET_TOKEN_ADDR 0x1e1d316f8ULL
+ #define SWEET_TOKEN_PAGE 0x1e1d30000ULL
+@@ -625,16 +620,12 @@
+ 			static int sweet_btr_probe_fail_logged;
+ 			uint64_t tok = 0;
+ 			int ci;
+-			kern_return_t wkr = KERN_INVALID_ARGUMENT;
+ 			ci = copyin((user_addr_t)SWEET_TOKEN_ADDR, &tok, sizeof(tok));
+ 			if (ci == 0) {
+-				wkr = vm_map_wire_external(pthread_kern->current_map(),
+-				    SWEET_TOKEN_PAGE, SWEET_TOKEN_PAGE + SWEET_PAGE_SIZE,
+-				    VM_PROT_READ | VM_PROT_WRITE, TRUE);
+-				if (sweet_btr_tok_logged < 40) {
++				if (sweet_btr_tok_logged < 200) {
+ 					sweet_btr_tok_logged++;
+-					printf("SWEET BTR token ci=%d tok=0x%llx wire=0x%x\n",
+-					    ci, (unsigned long long)tok, (unsigned)wkr);
++					printf("SWEET BTR token ci=%d tok=0x%llx\n",
++					    ci, (unsigned long long)tok);
+ 				}
+ 			} else if (sweet_btr_probe_fail_logged < 5) {
+ 				sweet_btr_probe_fail_logged++;
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -928,22 +928,15 @@
+ 			    VM_PROT_READ, FALSE);
+ 			kr_cow = vm_map_protect(user_map, user_addr, user_addr + user_size,
+ 			    prot | VM_PROT_COPY, FALSE);
+-			kern_return_t kr_wire = KERN_INVALID_ARGUMENT;
+ 			if (kr_cow != KERN_SUCCESS) {
+ 				(void)vm_map_protect(user_map, user_addr, user_addr + user_size,
+ 				    prot, FALSE);
+ 			}
+-			if (user_addr <= 0x1e1d30000ULL &&
+-			    user_addr + user_size >= 0x1e1d34000ULL) {
+-				kr_wire = vm_map_wire_external(user_map,
+-				    0x1e1d30000ULL, 0x1e1d34000ULL,
+-				    VM_PROT_READ | VM_PROT_WRITE, TRUE);
+-			}
+ 			if (sweet_mmap_cow_logged < 8) {
+ 				sweet_mmap_cow_logged++;
+-				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x read=0x%x cow=0x%x wire=0x%x\n",
++				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x read=0x%x cow=0x%x\n",
+ 				    (unsigned long long)user_addr,
+-				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow, (unsigned)kr_wire);
++				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow);
+ 			}
+ 		}
+ 	}
