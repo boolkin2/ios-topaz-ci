@@ -1,0 +1,72 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5741,6 +5741,31 @@
+ 		imgp->ip_envc++;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/*
++	 * SWEET: map the dyld shared cache privately in every process.  The
++	 * shared-region writable-data COW path is broken on this port (the page
++	 * holding __pthread_ptr_munge_token and _malloc_zones reverts to its
++	 * cache-file contents); a MAP_PRIVATE cache makes those pages normal
++	 * per-process COW pages.  dyld only honours DYLD_SHARED_REGION when the
++	 * AMFI DYLD policy allows custom shared caches (see sweet_amfi.c).
++	 */
++	{
++		char inject_env[] = "DYLD_SHARED_REGION=private";
++
++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(inject_env), UIO_SYSSPACE, TRUE);
++		if (error) {
++			goto bad;
++		}
++		if (imgp->ip_argspace < new_ptr_size) {
++			error = E2BIG;
++			goto bad;
++		}
++		imgp->ip_argspace -= new_ptr_size; /* to hold envv[] entry */
++		imgp->ip_envc++;
++	}
++#endif
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -297,13 +297,29 @@
+  * amfi_interface_query_bootarg_state() in ExtensionFoundation; with no policy
+  * of that name it fails and lsd's ExtensionKit says "Unable to find AMFI", so
+  * no app extension is registered (PlugInKit -10814 for every extension point,
+- * PosterBoard has no wallpaper providers).  Every call succeeds and leaves the
+- * caller's output alone: no boot-arg flags, nothing special.
+- */
++ * PosterBoard has no wallpaper providers).  Other calls succeed and leave the
++ * caller's output alone; the DYLD policy call (0x5a) is answered with all flags
++ * allowed so dyld honours DYLD_SHARED_REGION=private.
++ */
++#define SWEET_AMFI_CHECK_DYLD_POLICY    0x5a
++#define SWEET_AMFI_DYLD_ALLOW_ALL       0xffULL
++
+ static int
+-sweet_amfi_syscall(struct proc *p __unused, int call, user_addr_t arg __unused)
++sweet_amfi_syscall(__unused struct proc *p, int call, user_addr_t arg)
+ {
+ 	static uint64_t seen;
++
++	if (call == SWEET_AMFI_CHECK_DYLD_POLICY) {
++		uint64_t in_out[2] = { 0, 0 };
++		uint64_t allow = SWEET_AMFI_DYLD_ALLOW_ALL;
++		int error = copyin(arg, in_out, sizeof(in_out));
++
++		if (error == 0) {
++			error = copyout(&allow, (user_addr_t)in_out[1], sizeof(allow));
++		}
++		return error;
++	}
++
+ 	if (call >= 0 && call < 64 && !(seen & (1ULL << call))) {
+ 		seen |= 1ULL << call;
+ 		char name[32];
