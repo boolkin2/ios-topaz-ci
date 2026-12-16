@@ -1,12 +1,11 @@
 diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/sweet_libpthread/kern/kern_support.c
 --- a/bsd/pthread/sweet_libpthread/kern/kern_support.c
 +++ b/bsd/pthread/sweet_libpthread/kern/kern_support.c
-@@ -78,6 +78,12 @@
+@@ -78,6 +78,11 @@
  #include <mach/mach_types.h>
  #include <mach/semaphore.h>
  #include <mach/sync_policy.h>
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
-+#include <sys/proc_internal.h>
 +#include <vm/vm_map.h>
 +extern kern_return_t vm_map_wire_external(vm_map_t, vm_map_offset_t,
 +    vm_map_offset_t, vm_prot_t, boolean_t);
@@ -14,7 +13,7 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
  #include <mach/task.h>
  #include <mach/vm_prot.h>
  #include <kern/kern_types.h>
-@@ -527,6 +533,47 @@
+@@ -527,6 +532,20 @@
  	__builtin_unreachable();
  }
  
@@ -23,37 +22,10 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
 + * SWEET diagnostic: selected processes run the dyld cache privately at
 + * unslid addresses (slide 0).  The 16K page at 0x1e1d30000 holds
 + * _malloc_zones (0x1e1d31378) and __pthread_ptr_munge_token (0x1e1d316f8).
-+ * Read the token at bsdthread_register time and wire the page so it cannot
-+ * be reclaimed; this tells us whether the token is already gone by then and
-+ * whether pinning the page prevents the later reversion.
++ * At bsdthread_register, probe the unslid token address (mapped only for the
++ * private-cache processes), read the token and wire the page.  No process
++ * name is needed; shared-region processes do not have this unslid mapping.
 + */
-+static boolean_t
-+sweet_btr_private_name(struct proc *p)
-+{
-+	static const char * const names[] = {
-+		"backboardd", "SpringBoard", "logd", "remoted", "configd",
-+		"tccd", "runningboardd", "containermanager", "IOMFB_FDR_Loader",
-+		"lsd", "MobileGestalt", "loginwindow", "Setup", "Pasteboard",
-+		"WindowServer", "userinit", NULL
-+	};
-+	size_t nlen;
-+
-+	if (p == NULL || p->p_comm[0] == '\0') {
-+		return FALSE;
-+	}
-+	nlen = strlen(p->p_comm);
-+	for (unsigned int i = 0; names[i] != NULL; i++) {
-+		size_t l = strlen(names[i]);
-+		if (nlen == l && strncmp(p->p_comm, names[i], nlen) == 0) {
-+			return TRUE;
-+		}
-+		if (nlen >= 8 && nlen < l && strncmp(p->p_comm, names[i], nlen) == 0) {
-+			return TRUE;
-+		}
-+	}
-+	return FALSE;
-+}
-+
 +#define SWEET_TOKEN_ADDR 0x1e1d316f8ULL
 +#define SWEET_TOKEN_PAGE 0x1e1d30000ULL
 +#define SWEET_PAGE_SIZE 0x4000ULL
@@ -62,13 +34,14 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
  /**
   * bsdthread_register system call.  Performs per-process setup.  Responsible for
   * returning capabilitiy bits to userspace and receiving userspace function addresses.
-@@ -600,6 +647,23 @@
+@@ -600,6 +619,27 @@
  			sweet_btr_logged++;
  			printf("BTR pthsize %d tsd_off %u max_tsd %u\n",
  			    pthsize, data.tsd_offset, max_tsd_offset);
 +		}
-+		if (sweet_btr_private_name(p)) {
++		{
 +			static int sweet_btr_tok_logged;
++			static int sweet_btr_probe_fail_logged;
 +			uint64_t tok = 0;
 +			int ci;
 +			kern_return_t wkr = KERN_INVALID_ARGUMENT;
@@ -77,11 +50,14 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
 +				wkr = vm_map_wire_external(pthread_kern->current_map(),
 +				    SWEET_TOKEN_PAGE, SWEET_TOKEN_PAGE + SWEET_PAGE_SIZE,
 +				    VM_PROT_READ | VM_PROT_WRITE, TRUE);
-+			}
-+			if (sweet_btr_tok_logged < 40) {
-+				sweet_btr_tok_logged++;
-+				printf("SWEET BTR token %s ci=%d tok=0x%llx wire=0x%x\n",
-+				    p->p_comm, ci, (unsigned long long)tok, (unsigned)wkr);
++				if (sweet_btr_tok_logged < 40) {
++					sweet_btr_tok_logged++;
++					printf("SWEET BTR token ci=%d tok=0x%llx wire=0x%x\n",
++					    ci, (unsigned long long)tok, (unsigned)wkr);
++				}
++			} else if (sweet_btr_probe_fail_logged < 5) {
++				sweet_btr_probe_fail_logged++;
++				printf("SWEET BTR token probe-fail ci=%d\n", ci);
 +			}
  		}
  	}
