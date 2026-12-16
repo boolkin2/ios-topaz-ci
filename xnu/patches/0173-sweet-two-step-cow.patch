@@ -1,0 +1,48 @@
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -915,15 +915,28 @@
+ 			is_cache = TRUE;
+ 		}
+ 		if (is_cache) {
+-			kern_return_t kr2;
++			kern_return_t kr_read, kr_cow;
+ 			static int sweet_mmap_cow_logged;
+-			kr2 = vm_map_protect(user_map, user_addr, user_addr + user_size,
++			/*
++			 * The mapping is already REG|WRITE and MAP_PRIVATE.  A direct
++			 * vm_map_protect(COPY) on an already-writable mapping may not
++			 * replace its backing object; first drop write access and then
++			 * re-add it with VM_PROT_COPY, matching dyld's handling of the
++			 * read-only __DATA_CONST mapping.  That forces a real copy object.
++			 */
++			kr_read = vm_map_protect(user_map, user_addr, user_addr + user_size,
++			    VM_PROT_READ, FALSE);
++			kr_cow = vm_map_protect(user_map, user_addr, user_addr + user_size,
+ 			    prot | VM_PROT_COPY, FALSE);
++			if (kr_cow != KERN_SUCCESS) {
++				(void)vm_map_protect(user_map, user_addr, user_addr + user_size,
++				    prot, FALSE);
++			}
+ 			if (sweet_mmap_cow_logged < 8) {
+ 				sweet_mmap_cow_logged++;
+-				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x -> 0x%x\n",
++				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x read=0x%x cow=0x%x\n",
+ 				    (unsigned long long)user_addr,
+-				    (unsigned long long)user_size, prot, kr2);
++				    (unsigned long long)user_size, prot, kr_read, kr_cow);
+ 			}
+ 		}
+ 	}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5579,7 +5579,7 @@
+ 	static const char * const names[] = {
+ 		"backboardd", "SpringBoard", "IOMFB_FDR_Loader",
+ 		"runningboardd", "MobileGestaltHelper", "tccd",
+-		"containermanagerd", "lsd", "configd",
++		"containermanagerd", "lsd", "configd", "logd", "remoted",
+ 		"loginwindow", "Setup", "Pasteboard", "WindowServer",
+ 		"userinit", NULL
+ 	};
