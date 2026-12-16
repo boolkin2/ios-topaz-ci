@@ -38,16 +38,16 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
 +	};
 +	size_t nlen;
 +
-+	if (p == NULL || p->p_name[0] == '\0') {
++	if (p == NULL || p->p_comm[0] == '\0') {
 +		return FALSE;
 +	}
-+	nlen = strlen(p->p_name);
++	nlen = strlen(p->p_comm);
 +	for (unsigned int i = 0; names[i] != NULL; i++) {
 +		size_t l = strlen(names[i]);
-+		if (nlen == l && strncmp(p->p_name, names[i], nlen) == 0) {
++		if (nlen == l && strncmp(p->p_comm, names[i], nlen) == 0) {
 +			return TRUE;
 +		}
-+		if (nlen >= 8 && nlen < l && strncmp(p->p_name, names[i], nlen) == 0) {
++		if (nlen >= 8 && nlen < l && strncmp(p->p_comm, names[i], nlen) == 0) {
 +			return TRUE;
 +		}
 +	}
@@ -81,7 +81,7 @@ diff --git a/bsd/pthread/sweet_libpthread/kern/kern_support.c b/bsd/pthread/swee
 +			if (sweet_btr_tok_logged < 40) {
 +				sweet_btr_tok_logged++;
 +				printf("SWEET BTR token %s ci=%d tok=0x%llx wire=0x%x\n",
-+				    p->p_name, ci, (unsigned long long)tok, (unsigned)wkr);
++				    p->p_comm, ci, (unsigned long long)tok, (unsigned)wkr);
 +			}
  		}
  	}
