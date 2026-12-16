@@ -1,0 +1,148 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -2375,11 +2375,11 @@
+ 	}
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+-	/* SWEET: allow the task-level mapping to carry writable/COW protections
+-	 * for the shared cache's writable data.  The writable ranges are
+-	 * converted to private COW mappings by the helper below.  The outer
+-	 * mapping also needs EXECUTE because pmap nesting is disabled below. */
+-	cur_prot = VM_PROT_READ | VM_PROT_EXECUTE;
++	/* SWEET: allow the task-level shared-region mapping to be overwritten by
++	 * dyld's private cache mapping for the selected UI/display processes
++	 * (DYLD_SHARED_REGION=private).  Normal processes keep using the
++	 * pmap-nested shared region. */
++	cur_prot = VM_PROT_READ;
+ 	max_prot = VM_PROT_ALL;
+ 	vmk_flags.vmf_permanent = false;
+ #endif
+@@ -2433,11 +2433,6 @@
+ 
+ 	/* The pmap-nesting is triggered by the "vmkf_nested_pmap" flag. */
+ 	vmk_flags.vmkf_nested_pmap = true;
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	/* SWEET: use per-task mappings instead of pmap nesting.  The nested pmap
+-	 * bypasses the task-level COW for the shared cache writable data. */
+-	vmk_flags.vmkf_nested_pmap = false;
+-#endif
+ 	vmk_flags.vm_tag = VM_MEMORY_SHARED_PMAP;
+ 
+ 	/*
+@@ -2541,12 +2536,6 @@
+ 		vm_shared_region_set(task, NULL);
+ 	}
+ 
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	if (kr == KERN_SUCCESS) {
+-		sweet_shared_region_make_writable_private(map, shared_region);
+-	}
+-#endif
+-
+ 	SHARED_REGION_TRACE_DEBUG(
+ 		("shared_region: enter(%p,%p,%p,%d,%d,%d,%d,%d) <- 0x%x\n",
+ 		(void *)VM_KERNEL_ADDRPERM(map),
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5568,6 +5568,54 @@
+  * Note:	The argument and environment vectors are user space pointers
+  *		to arrays of user space pointers.
+  */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET: the processes that get the private dyld cache mapping and the
++ * explicit-COW mmap hook.  Match the basename of the image being exec'd.
++ */
++static boolean_t
++sweet_private_dyld_target(struct image_params *imgp)
++{
++	static const char * const names[] = {
++		"backboardd", "SpringBoard", "IOMFB_FDR_Loader",
++		"runningboardd", "MobileGestaltHelper", "tccd",
++		"containermanagerd", "lsd", "configd",
++		"loginwindow", "Setup", "Pasteboard", "WindowServer",
++		"userinit", NULL
++	};
++	const char *name;
++	size_t len, blen;
++
++	if (imgp == NULL || imgp->ip_ndp == NULL) {
++		return FALSE;
++	}
++	name = imgp->ip_ndp->ni_cnd.cn_nameptr;
++	len = imgp->ip_ndp->ni_cnd.cn_namelen;
++	if (name == NULL || len == 0) {
++		return FALSE;
++	}
++	{
++		const char *base = name;
++		size_t base_len = len;
++		for (size_t i = 0; i < len; i++) {
++			if (name[i] == '/') {
++				base = name + i + 1;
++				base_len = len - i - 1;
++			}
++		}
++		name = base;
++		len = base_len;
++	}
++	for (unsigned int i = 0; names[i] != NULL; i++) {
++		blen = strlen(names[i]);
++		if (blen == len && strncmp(name, names[i], len) == 0) {
++			return TRUE;
++		}
++	}
++	return FALSE;
++}
++#endif
++
+ __attribute__((noinline))
+ static int
+ exec_extract_strings(struct image_params *imgp)
+@@ -5743,15 +5791,21 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	/*
+-	 * SWEET: map the dyld shared cache privately in every process.  The
+-	 * shared-region writable-data COW path is broken on this port (the page
+-	 * holding __pthread_ptr_munge_token and _malloc_zones reverts to its
+-	 * cache-file contents); a MAP_PRIVATE cache makes those pages normal
+-	 * per-process COW pages.  dyld only honours DYLD_SHARED_REGION when the
+-	 * AMFI DYLD policy allows custom shared caches (see sweet_amfi.c).
+-	 */
+-	{
++	 * SWEET: map the dyld shared cache privately only in the UI/display
++	 * processes.  The shared-region writable-data COW path is broken on this
++	 * port (the page holding __pthread_ptr_munge_token and _malloc_zones
++	 * reverts to its cache-file contents); a MAP_PRIVATE cache plus the
++	 * explicit-COW hook in mmap makes those pages normal per-process COW
++	 * pages.  Mapping every process privately is far too slow on one CPU;
++	 * the other daemons keep the fast shared region and may still hit the
++	 * old token bug, which is acceptable for the first frame.
++	 */
++	if (sweet_private_dyld_target(imgp)) {
+ 		char inject_env[] = "DYLD_SHARED_REGION=private";
++
++		printf("SWEET PRIVATE EXEC %.*s\n",
++		    (int)imgp->ip_ndp->ni_cnd.cn_namelen,
++		    imgp->ip_ndp->ni_cnd.cn_nameptr);
+ 
+ 		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(inject_env), UIO_SYSSPACE, TRUE);
+ 		if (error) {
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -2745,11 +2745,6 @@
+ 
+ 	/* map the file(s) into that shared region's submap */
+ 	kr = vm_shared_region_map_file(shared_region, files_count, sr_file_mappings);
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	if (kr == KERN_SUCCESS) {
+-		sweet_shared_region_make_writable_private(current_map(), shared_region);
+-	}
+-#endif
+ 	if (kr != KERN_SUCCESS) {
+ 		SHARED_REGION_TRACE_ERROR(("shared_region: %p [%d(%s)] map(): "
+ 		    "vm_shared_region_map_file() failed kr=0x%x\n",
