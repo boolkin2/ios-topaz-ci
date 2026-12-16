@@ -31,17 +31,41 @@ diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
  		sweet_usb_log_tick();
  		clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
  		clock_delay_until(deadline);
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -872,6 +872,20 @@
+ 	}
+ 	printf("%s\n", line);
+ }
++
++/* 0177: shared-region slide for the BSD-side A/B/C helper.  The struct is
++ * private to osfmk, so expose just the already-used sr_slide value. */
++uint64_t
++sweet_shared_region_slide(void)
++{
++	vm_shared_region_t sr = vm_shared_region_get(current_task());
++	uint64_t slide = (uint64_t)-1;
++	if (sr != NULL) {
++		slide = sr->sr_slide;
++		vm_shared_region_deallocate(sr);
++	}
++	return slide;
++}
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ kern_return_t
 diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
 --- a/bsd/pthread/pthread_shims.c
 +++ b/bsd/pthread/pthread_shims.c
-@@ -54,6 +54,7 @@
- #include <sys/ulock.h>
- #include <vm/vm_map.h>
- #include <vm/vm_protos.h>
-+#include <vm/vm_shared_region.h>
- #include <kern/kcdata.h>
- #if defined(ARM64_BOARD_CONFIG_SWEET)
- #include <arm/thread.h>
+@@ -361,6 +361,7 @@
+ 
+ void sweet_abc_b(proc_t, user_addr_t);
+ void sweet_abc_c(proc_t, int);
++extern uint64_t sweet_shared_region_slide(void);
+ 
+ static boolean_t
+ sweet_abc_wanted(proc_t p)
 @@ -368,7 +369,8 @@
  	/* MAXCOMLEN truncates init_featureflags. mount is the control. */
  	return strcmp(p->p_comm, "init_featureflag") == 0 ||
@@ -52,7 +76,7 @@ diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
  }
  
  /* Validate before adding; copyin is still authoritative for actual mappings. */
-@@ -390,23 +392,31 @@
+@@ -390,23 +392,26 @@
  	uint64_t slide = 0;
  	const char *skip = NULL;
  	thread_t th = current_thread();
@@ -60,7 +84,12 @@ diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
 -		skip = "pair_mismatch";
 -	} else if (ts < SWEET_ABC_START || wq < SWEET_ABC_WQ) {
 -		skip = "below_base";
-+	vm_shared_region_t sr;
+-	} else {
+-		slide = ts - SWEET_ABC_START;
+-		if (slide != wq - SWEET_ABC_WQ || slide > SWEET_ABC_MAX ||
+-		    (slide & 0x3fffULL) != 0) {
+-			skip = "bad_slide";
+-		}
 +	int pair_mismatch = (ts != p->p_threadstart || wq != p->p_wqthread);
 +
 +	/*
@@ -69,18 +98,11 @@ diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
 +	 * pair check was below the unslid base on hardware, so it is logged
 +	 * as pm= but not used to gate the reads.
 +	 */
-+	sr = vm_shared_region_get(current_task());
-+	if (sr == NULL) {
++	slide = sweet_shared_region_slide();
++	if (slide == (uint64_t)-1) {
 +		skip = "no_sr";
- 	} else {
--		slide = ts - SWEET_ABC_START;
--		if (slide != wq - SWEET_ABC_WQ || slide > SWEET_ABC_MAX ||
--		    (slide & 0x3fffULL) != 0) {
-+		slide = sr->sr_slide;
-+		vm_shared_region_deallocate(sr);
-+		if (slide > SWEET_ABC_MAX || (slide & 0x3fffULL) != 0) {
- 			skip = "bad_slide";
- 		}
++	} else if (slide > SWEET_ABC_MAX || (slide & 0x3fffULL) != 0) {
++		skip = "bad_slide";
  	}
  	if (skip != NULL) {
  		/* Unrelated mprotect calls before registration are not B. */
@@ -93,7 +115,7 @@ diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
  		}
  		return;
  	}
-@@ -436,10 +446,10 @@
+@@ -436,10 +441,10 @@
  	    zones == 0xdeaddeaddeaddeadULL ? "DEAD" : "other";
  	/* rd bits in order: signature, thread copy, global, zones, count.
  	 * -1 is unavailable, not a mismatch. Ignore nz when rd[4] is zero. */
