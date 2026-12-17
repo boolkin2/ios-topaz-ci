@@ -1,0 +1,85 @@
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -1119,10 +1119,10 @@
+ 	AUDIT_ARG(value32, uap->prot);
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+-	/* Observe even a bad array address, before alignment/range checks. */
+-	if (uap->prot == VM_PROT_READ) {
+-		extern void sweet_abc_b(proc_t, user_addr_t);
+-		sweet_abc_b(p, (user_addr_t)uap->addr);
++	/* 0180: observe every mprotect for target processes (mid-run state), not only prot==READ. */
++	{
++		extern void sweet_abc_m(proc_t, user_addr_t, int);
++		sweet_abc_m(p, (user_addr_t)uap->addr, uap->prot);
+ 	}
+ #endif
+ 	user_map = current_map();
+diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
+--- a/bsd/pthread/pthread_shims.c
++++ b/bsd/pthread/pthread_shims.c
+@@ -361,6 +361,7 @@
+ 
+ void sweet_abc_b(proc_t, user_addr_t);
+ void sweet_abc_c(proc_t, int);
++void sweet_abc_m(proc_t, user_addr_t, int);
+ extern uint64_t sweet_shared_region_slide(void);
+ 
+ static boolean_t
+@@ -482,6 +483,55 @@
+ 	}
+ }
+ 
++/* 0180: mid-run sample on every mprotect for target processes.  B never fired
++ * because it required prot==READ and a specific LR; log LR/prot/addr and the
++ * token/zone values here so we can see whether they are valid before C. */
++static int sweet_abc_m_logged;
++void
++sweet_abc_m(proc_t p, user_addr_t addr, int prot)
++{
++	thread_t th = current_thread();
++	uint64_t slide;
++	arm_saved_state_t *ss;
++	uint64_t lr = 0, tp, pth = 0, signature = 0, local = 0, global = 0, zones = 0;
++	uint32_t count = 0;
++	int so = 0, co = 0;
++
++	if (!sweet_abc_wanted(p) || sweet_abc_m_logged >= 300) {
++		return;
++	}
++	slide = sweet_shared_region_slide();
++	if (slide == (uint64_t)-1 || slide > SWEET_ABC_MAX || (slide & 0x3fffULL) != 0) {
++		return;
++	}
++	ss = find_user_regs(th);
++	if (ss != NULL && is_saved_state64(ss)) {
++		lr = get_saved_state_lr(ss);
++	}
++	__asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(tp));
++	if (p->p_pth_tsd_offset == 0xe0 && p->p_pthsize >= 0x120 &&
++	    tp > 0xe0 && tp < MACH_VM_MAX_ADDRESS && (tp & 7) == 0) {
++		pth = tp - 0xe0;
++		so = sweet_abc_read(pth, 0, &signature, sizeof(signature));
++		co = sweet_abc_read(pth, 0x118, &local, sizeof(local));
++	}
++	int go = sweet_abc_read(SWEET_ABC_TOKEN, slide, &global, sizeof(global));
++	int zo = sweet_abc_read(SWEET_ABC_ZONES, slide, &zones, sizeof(zones));
++	int no = sweet_abc_read(SWEET_ABC_COUNT, slide, &count, sizeof(count));
++	const char *zc = !zo ? "unreadable" : zones == 0 ? "NULL" :
++	    zones == 0xdeaddeaddeaddeadULL ? "DEAD" : "other";
++	sweet_abc_m_logged++;
++	printf("SWEET ABC M %s pid=%d pv=%d tid=%llu slok=1 lr=0x%llx prot=%d addr=0x%llx "
++	    "rd=%d%d%d%d%d sc=%d sg=%d t0=%d zones=%s nz=%u eq=%d\n",
++	    p->p_comm, proc_getpid(p), proc_pidversion(p),
++	    (unsigned long long)thread_tid(th), (unsigned long long)lr, prot,
++	    (unsigned long long)addr, so, co, go, zo, no,
++	    so && co ? (signature ^ pth) == local : -1,
++	    so && go ? (signature ^ pth) == global : -1,
++	    go ? global == 0 : -1, zc, count,
++	    zo ? (uint64_t)addr == zones : -1);
++}
++
+ void
+ sweet_abc_c(proc_t p, int sig)
+ {
