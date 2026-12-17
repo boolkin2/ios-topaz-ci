@@ -1,0 +1,17 @@
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -879,11 +879,12 @@
+ sweet_shared_region_slide(void)
+ {
+ 	vm_shared_region_t sr = vm_shared_region_get(current_task());
+-	uint64_t slide = (uint64_t)-1;
++	uint64_t slide = 0;
+ 	if (sr != NULL) {
+ 		slide = sr->sr_slide;
+ 		vm_shared_region_deallocate(sr);
+ 	}
++	/* Private cache processes have no shared region; their cache is at slide 0. */
+ 	return slide;
+ }
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
