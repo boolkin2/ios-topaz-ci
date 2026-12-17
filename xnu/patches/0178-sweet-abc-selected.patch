@@ -1,0 +1,27 @@
+diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
+--- a/bsd/pthread/pthread_shims.c
++++ b/bsd/pthread/pthread_shims.c
+@@ -370,7 +370,22 @@
+ 	return strcmp(p->p_comm, "init_featureflag") == 0 ||
+ 	       strcmp(p->p_comm, "auearlyboot") == 0 ||
+ 	       strcmp(p->p_comm, "mount") == 0 ||
+-	       strcmp(p->p_comm, "magicswitchd") == 0;
++	       strcmp(p->p_comm, "magicswitchd") == 0 ||
++	       strcmp(p->p_comm, "backboardd") == 0 ||
++	       strcmp(p->p_comm, "SpringBoard") == 0 ||
++	       strcmp(p->p_comm, "IOMFB_FDR_Loader") == 0 ||
++	       strcmp(p->p_comm, "runningboardd") == 0 ||
++	       strcmp(p->p_comm, "tccd") == 0 ||
++	       strcmp(p->p_comm, "containermanager") == 0 ||
++	       strcmp(p->p_comm, "lsd") == 0 ||
++	       strcmp(p->p_comm, "configd") == 0 ||
++	       strcmp(p->p_comm, "logd") == 0 ||
++	       strcmp(p->p_comm, "remoted") == 0 ||
++	       strcmp(p->p_comm, "loginwindow") == 0 ||
++	       strcmp(p->p_comm, "Setup") == 0 ||
++	       strcmp(p->p_comm, "Pasteboard") == 0 ||
++	       strcmp(p->p_comm, "WindowServer") == 0 ||
++	       strcmp(p->p_comm, "userinit") == 0;
+ }
+ 
+ /* Validate before adding; copyin is still authoritative for actual mappings. */
