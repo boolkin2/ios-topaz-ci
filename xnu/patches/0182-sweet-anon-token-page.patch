@@ -1,0 +1,35 @@
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -938,6 +938,31 @@
+ 				    (unsigned long long)user_addr,
+ 				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow);
+ 			}
++			/*
++			 * 0182: the token/zones page still reads back file contents even after
++			 * the COW remap.  Replace just this 16K page with an anonymous copy so
++			 * libsystem_malloc/libsystem_pthread writes are normal private memory.
++			 */
++			if (user_addr <= 0x1e1d30000ULL &&
++			    user_addr + user_size >= 0x1e1d34000ULL) {
++				unsigned char *kbuf = kalloc_data(0x4000, Z_WAITOK | Z_ZERO);
++				if (kbuf != NULL) {
++					if (copyin((user_addr_t)0x1e1d30000ULL, kbuf, 0x4000) == 0) {
++						vm_map_offset_t paddr = 0x1e1d30000ULL;
++						kern_return_t kren = vm_map_enter(user_map, &paddr, 0x4000, 0,
++						    VM_MAP_KERNEL_FLAGS_FIXED(.vmf_overwrite = true,
++						    .vm_tag = VM_MEMORY_ANALYSIS_TOOL),
++						    VM_OBJECT_NULL, 0, FALSE,
++						    VM_PROT_READ | VM_PROT_WRITE,
++						    VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
++						int co = (kren == KERN_SUCCESS) ?
++						    copyout(kbuf, (user_addr_t)0x1e1d30000ULL, 0x4000) : -1;
++						printf("SWEET ANON token page enter=0x%x copyout=%d\n",
++						    (unsigned)kren, co);
++					}
++					kfree_data(kbuf, 0x4000);
++				}
++			}
+ 		}
+ 	}
+ #endif
