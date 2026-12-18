@@ -1,15 +1,7 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -160,6 +160,7 @@
- #endif
- 
- #include <vm/vm_map.h>
-+#include <vm/vm_shared_region.h>
- #include <vm/vm_kern.h>
- #include <vm/vm_protos.h>
- #include <vm/vm_kern.h>
-@@ -1608,6 +1609,33 @@
+@@ -1608,6 +1608,33 @@
  	 * vm_map_switch.
  	 */
  	old_map = swap_task_map(task, thread, map);
@@ -21,9 +13,9 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +	 * After the map is installed, force that page private and touch it.
 +	 */
 +	{
-+		vm_shared_region_t sr = vm_shared_region_get(task);
++		extern uint64_t sweet_shared_region_slide(void);
 +		vm_map_t cm = get_task_map(task);
-+		uint32_t sl = (sr != NULL) ? sr->sr_slide : 0;
++		uint64_t sl = sweet_shared_region_slide();
 +		vm_map_offset_t tp = 0x1e1d30000ULL + sl;
 +		kern_return_t pkr = vm_map_protect(cm, tp, tp + 0x4000,
 +		    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
@@ -35,8 +27,8 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +				co = copyout(&b, (user_addr_t)tp, 1);
 +			}
 +		}
-+		printf("SWEET PRECOW4 page=0x%llx sr=%p slide=0x%x prot=0x%x ci=%d co=%d\n",
-+		    (unsigned long long)tp, (void *)sr, (unsigned)sl,
++		printf("SWEET PRECOW4 page=0x%llx slide=0x%llx prot=0x%x ci=%d co=%d\n",
++		    (unsigned long long)tp, (unsigned long long)sl,
 +		    (unsigned)pkr, ci, co);
 +	}
 +#endif
