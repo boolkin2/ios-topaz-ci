@@ -1,0 +1,45 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -160,6 +160,7 @@
+ #endif
+ 
+ #include <vm/vm_map.h>
++#include <vm/vm_shared_region.h>
+ #include <vm/vm_kern.h>
+ #include <vm/vm_protos.h>
+ #include <vm/vm_kern.h>
+@@ -1608,6 +1609,33 @@
+ 	 * vm_map_switch.
+ 	 */
+ 	old_map = swap_task_map(task, thread, map);
++
++#if defined(SWEET)
++	/*
++	 * 0184: the token/zones page in .27.dylddata loses writes when
++	 * __pthread_init reads it before writing (shared nested pmap COW).
++	 * After the map is installed, force that page private and touch it.
++	 */
++	{
++		vm_shared_region_t sr = vm_shared_region_get(task);
++		vm_map_t cm = get_task_map(task);
++		uint32_t sl = (sr != NULL) ? sr->sr_slide : 0;
++		vm_map_offset_t tp = 0x1e1d30000ULL + sl;
++		kern_return_t pkr = vm_map_protect(cm, tp, tp + 0x4000,
++		    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
++		unsigned char b = 0;
++		int ci = -1, co = -1;
++		if (pkr == KERN_SUCCESS) {
++			ci = copyin((user_addr_t)tp, &b, 1);
++			if (ci == 0) {
++				co = copyout(&b, (user_addr_t)tp, 1);
++			}
++		}
++		printf("SWEET PRECOW4 page=0x%llx sr=%p slide=0x%x prot=0x%x ci=%d co=%d\n",
++		    (unsigned long long)tp, (void *)sr, (unsigned)sl,
++		    (unsigned)pkr, ci, co);
++	}
++#endif
+ #if MACH_ASSERT
+ 	/*
+ 	 * Reset the pmap's process info to prevent ledger checks
