@@ -1,0 +1,15 @@
+diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
+--- a/bsd/pthread/pthread_shims.c
++++ b/bsd/pthread/pthread_shims.c
+@@ -497,7 +497,10 @@
+ 	uint32_t count = 0;
+ 	int so = 0, co = 0;
+ 
+-	if (!sweet_abc_wanted(p) || sweet_abc_m_logged >= 300) {
++	if (!sweet_abc_wanted(p) || sweet_abc_m_logged >= 600 ||
++	    strcmp(p->p_comm, "mount") == 0 ||
++	    strcmp(p->p_comm, "init_featureflag") == 0 ||
++	    strcmp(p->p_comm, "auearlyboot") == 0) {
+ 		return;
+ 	}
+ 	slide = sweet_shared_region_slide();
