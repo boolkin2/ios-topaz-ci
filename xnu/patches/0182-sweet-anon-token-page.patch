@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
 --- a/bsd/kern/kern_mman.c
 +++ b/bsd/kern/kern_mman.c
-@@ -938,6 +938,31 @@
+@@ -938,6 +938,32 @@
  				    (unsigned long long)user_addr,
  				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow);
  			}
@@ -16,6 +16,7 @@ diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
 +				if (kbuf != NULL) {
 +					if (copyin((user_addr_t)0x1e1d30000ULL, kbuf, 0x4000) == 0) {
 +						vm_map_offset_t paddr = 0x1e1d30000ULL;
++						extern kern_return_t vm_map_enter(vm_map_t, vm_map_offset_t *, vm_map_size_t, vm_map_offset_t, vm_map_kernel_flags_t, vm_object_t, vm_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
 +						kern_return_t kren = vm_map_enter(user_map, &paddr, 0x4000, 0,
 +						    VM_MAP_KERNEL_FLAGS_FIXED(.vmf_overwrite = true,
 +						    .vm_tag = VM_MEMORY_ANALYSIS_TOOL),
