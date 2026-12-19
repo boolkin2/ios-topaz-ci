@@ -1,0 +1,53 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1608,6 +1608,49 @@
+ 	 * vm_map_switch.
+ 	 */
+ 	old_map = swap_task_map(task, thread, map);
++
++#if defined(SWEET)
++	/*
++	 * 0189: token/zones page is mapped via the nested shared region and
++	 * loses writes.  Unnest just that 16K page (do not disable nesting
++	 * globally), then replace it with an anonymous private page.
++	 */
++	{
++		extern uint64_t sweet_shared_region_slide(void);
++		extern kern_return_t pmap_unnest(pmap_t, addr64_t, uint64_t);
++		extern kern_return_t vm_map_enter(vm_map_t, vm_map_offset_t *, vm_map_size_t, vm_map_offset_t, vm_map_kernel_flags_t, vm_object_t, vm_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
++		vm_map_t cm = get_task_map(task);
++		uint64_t sl = sweet_shared_region_slide();
++		uint64_t tp = 0x1e1d30000ULL + sl;
++		if (sl != 0) {
++			unsigned char *kbuf = kalloc_data(0x4000, Z_WAITOK | Z_ZERO);
++			int ci = -1, co = -1;
++			kern_return_t ur = KERN_FAILURE, kren = KERN_FAILURE;
++			if (kbuf != NULL) {
++				ci = copyin((user_addr_t)tp, kbuf, 0x4000);
++				if (ci == 0) {
++					vm_map_lock(cm);
++					ur = pmap_unnest(vm_map_pmap(cm), tp, 0x4000);
++					vm_map_unlock(cm);
++					vm_map_offset_t paddr = tp;
++					kren = vm_map_enter(cm, &paddr, 0x4000, 0,
++					    VM_MAP_KERNEL_FLAGS_FIXED(.vmf_overwrite = true,
++					    .vm_tag = VM_MEMORY_ANALYSIS_TOOL),
++					    VM_OBJECT_NULL, 0, FALSE,
++					    VM_PROT_READ | VM_PROT_WRITE,
++					    VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
++					if (kren == KERN_SUCCESS) {
++						co = copyout(kbuf, (user_addr_t)tp, 0x4000);
++					}
++				}
++				kfree_data(kbuf, 0x4000);
++			}
++			printf("SWEET UNNEST9 page=0x%llx slide=0x%llx unnest=0x%x enter=0x%x ci=%d co=%d\n",
++			    (unsigned long long)tp, (unsigned long long)sl,
++			    (unsigned)ur, (unsigned)kren, ci, co);
++		}
++	}
++#endif
+ #if MACH_ASSERT
+ 	/*
+ 	 * Reset the pmap's process info to prevent ledger checks
