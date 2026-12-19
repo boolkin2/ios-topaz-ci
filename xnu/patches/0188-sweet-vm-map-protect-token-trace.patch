@@ -1,0 +1,62 @@
+diff --git a/osfmk/vm/vm_user.c b/osfmk/vm/vm_user.c
+--- a/osfmk/vm/vm_user.c
++++ b/osfmk/vm/vm_user.c
+@@ -550,13 +550,29 @@
+ 		return KERN_SUCCESS;
+ 	}
+ 
+-	return vm_map_protect(map,
+-	           vm_map_trunc_page(start,
+-	           VM_MAP_PAGE_MASK(map)),
+-	           vm_map_round_page(start + size,
+-	           VM_MAP_PAGE_MASK(map)),
+-	           new_protection,
+-	           set_maximum);
++	{
++		kern_return_t mkr = vm_map_protect(map,
++		           vm_map_trunc_page(start,
++		           VM_MAP_PAGE_MASK(map)),
++		           vm_map_round_page(start + size,
++		           VM_MAP_PAGE_MASK(map)),
++		           new_protection,
++		           set_maximum);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			extern uint64_t sweet_shared_region_slide(void);
++			static int vmp_logged;
++			uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
++			if (start <= tp && tp < start + size && vmp_logged < 20) {
++				vmp_logged++;
++				printf("SWEET VMPROT start=0x%llx size=0x%llx prot=0x%x kr=0x%x tp=0x%llx\n",
++				    (unsigned long long)start, (unsigned long long)size,
++				    (unsigned)new_protection, (unsigned)mkr, (unsigned long long)tp);
++			}
++		}
++#endif
++		return mkr;
++	}
+ }
+ 
+ /*
+@@ -1162,6 +1178,21 @@
+ 	    cur_protection,
+ 	    max_protection,
+ 	    inheritance);
++
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		extern uint64_t sweet_shared_region_slide(void);
++		static int vmm_logged;
++		uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
++		if (vmmaddr <= tp && tp < vmmaddr + initial_size && vmm_logged < 20) {
++			vmm_logged++;
++			printf("SWEET VMMAP addr=0x%llx size=0x%llx prot=0x%x max=0x%x kr=0x%x tp=0x%llx\n",
++			    (unsigned long long)vmmaddr, (unsigned long long)initial_size,
++			    (unsigned)cur_protection, (unsigned)max_protection,
++			    (unsigned)kr, (unsigned long long)tp);
++		}
++	}
++#endif
+ 
+ #if KASAN
+ 	if (kr == KERN_SUCCESS && target_map->pmap == kernel_pmap) {
