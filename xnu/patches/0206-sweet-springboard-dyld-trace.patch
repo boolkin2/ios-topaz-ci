@@ -1,0 +1,101 @@
+diff --git a/osfmk/vm/vm_user.c b/osfmk/vm/vm_user.c
+--- a/osfmk/vm/vm_user.c
++++ b/osfmk/vm/vm_user.c
+@@ -1186,10 +1186,16 @@
+ 		uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
+ 		if (vmmaddr <= tp && tp < vmmaddr + initial_size && vmm_logged < 20) {
+ 			vmm_logged++;
+-			printf("SWEET VMMAP addr=0x%llx size=0x%llx prot=0x%x max=0x%x kr=0x%x tp=0x%llx\n",
+-			    (unsigned long long)vmmaddr, (unsigned long long)initial_size,
+-			    (unsigned)cur_protection, (unsigned)max_protection,
+-			    (unsigned)kr, (unsigned long long)tp);
++			{
++				extern void proc_selfname(char *, int);
++				extern int proc_selfpid(void);
++				char nm[32];
++				proc_selfname(nm, sizeof(nm));
++				printf("SWEET VMMAP %s pid=%d addr=0x%llx size=0x%llx prot=0x%x max=0x%x kr=0x%x tp=0x%llx\n",
++				    nm, proc_selfpid(), (unsigned long long)vmmaddr, (unsigned long long)initial_size,
++				    (unsigned)cur_protection, (unsigned)max_protection,
++				    (unsigned)kr, (unsigned long long)tp);
++			}
+ 		}
+ 	}
+ #endif
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -315,8 +315,14 @@
+ 		}
+ 	}
+ 	kfree_data(kbuf, 0x4000);
+-	printf("SWEET ANON9 page=0x%llx enter=0x%x ci=%d co=%d\n",
+-	    (unsigned long long)tp, (unsigned)kren, ci, co);
++	{
++		extern void proc_selfname(char *, int);
++		extern int proc_selfpid(void);
++		char nm[32];
++		proc_selfname(nm, sizeof(nm));
++		printf("SWEET ANON9 %s pid=%d page=0x%llx enter=0x%x ci=%d co=%d\n",
++		    nm, proc_selfpid(), (unsigned long long)tp, (unsigned)kren, ci, co);
++	}
+ 	return kren;
+ }
+ 
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -211,6 +211,20 @@
+ 	int fd = uap->fd;
+ 	int num_retries = 0;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		extern void kprintf(const char *fmt, ...);
++		static int _smm;
++		if (!strcmp(p->p_comm, "SpringBoard") && _smm < 300) {
++			_smm++;
++			kprintf("SWEET MMAP2 %s pid=%d addr=0x%llx len=0x%llx prot=0x%x flags=0x%x fd=%d\n",
++			    p->p_comm, proc_pid(p), (unsigned long long)uap->addr,
++			    (unsigned long long)uap->len, (unsigned)uap->prot,
++			    (unsigned)uap->flags, uap->fd);
++		}
++	}
++#endif
++
+ 	/*
+ 	 * Note that for UNIX03 conformance, there is additional parameter checking for
+ 	 * mmap() system call in libsyscall prior to entering the kernel.  The sanity
+@@ -934,8 +948,8 @@
+ 			}
+ 			if (sweet_mmap_cow_logged < 8) {
+ 				sweet_mmap_cow_logged++;
+-				printf("SWEET MMAP: dyldcache COW 0x%llx+0x%llx prot 0x%x read=0x%x cow=0x%x\n",
+-				    (unsigned long long)user_addr,
++				printf("SWEET MMAP %s pid=%d: dyldcache COW 0x%llx+0x%llx prot 0x%x read=0x%x cow=0x%x\n",
++				    p->p_comm, proc_pid(p), (unsigned long long)user_addr,
+ 				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow);
+ 			}
+ 			{
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -3885,6 +3885,18 @@
+ 	pmap_t          caller_pmap,
+ 	vm_map_offset_t caller_pmap_addr)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		extern void kprintf(const char *fmt, ...);
++		struct proc *p = current_proc();
++		static int _svf;
++		if (p != NULL && !strcmp(p->p_comm, "SpringBoard") && _svf < 300) {
++			_svf++;
++			kprintf("SWEET FAULT %s pid=%d va=0x%llx prot=0x%x\n",
++			    p->p_comm, proc_pid(p), (unsigned long long)vaddr, (unsigned)fault_type);
++		}
++	}
++#endif
+ 	return vm_fault_internal(map, vaddr, fault_type, change_wiring, wire_tag,
+ 	           interruptible, caller_pmap, caller_pmap_addr,
+ 	           NULL);
