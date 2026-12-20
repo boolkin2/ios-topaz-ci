@@ -1,0 +1,22 @@
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -3888,12 +3888,15 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	{
+ 		extern void kprintf(const char *fmt, ...);
+-		struct proc *p = current_proc();
++		extern void proc_selfname(char *, int);
++		extern int proc_selfpid(void);
++		char nm[32];
+ 		static int _svf;
+-		if (p != NULL && !strcmp(p->p_comm, "SpringBoard") && _svf < 300) {
++		proc_selfname(nm, sizeof(nm));
++		if (!strcmp(nm, "SpringBoard") && _svf < 300) {
+ 			_svf++;
+ 			kprintf("SWEET FAULT %s pid=%d va=0x%llx prot=0x%x\n",
+-			    p->p_comm, proc_pid(p), (unsigned long long)vaddr, (unsigned)fault_type);
++			    nm, proc_selfpid(), (unsigned long long)vaddr, (unsigned)fault_type);
+ 		}
+ 	}
+ #endif
