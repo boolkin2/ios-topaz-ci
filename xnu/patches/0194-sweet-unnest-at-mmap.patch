@@ -1,0 +1,24 @@
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -941,9 +941,19 @@
+ 			{
+ 				extern uint64_t sweet_shared_region_slide(void);
+ 				extern kern_return_t sweet_anon_token_page(vm_map_t, uint64_t);
++				extern kern_return_t pmap_unnest(pmap_t, vm_map_offset_t, vm_map_size_t);
+ 				uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
+ 				if (user_addr <= tp && tp < user_addr + user_size) {
+-					(void)sweet_anon_token_page(user_map, tp);
++					kern_return_t ur;
++					vm_map_t um = user_map;
++					printf("SWEET UNNEST9 begin page=0x%llx map=%p pmap=%p\n",
++					    (unsigned long long)tp, (void *)um, (void *)vm_map_pmap(um));
++					vm_map_lock(um);
++					ur = pmap_unnest(vm_map_pmap(um), tp, 0x4000);
++					vm_map_unlock(um);
++					printf("SWEET UNNEST9 done page=0x%llx ur=0x%x\n",
++					    (unsigned long long)tp, (unsigned)ur);
++					(void)sweet_anon_token_page(um, tp);
+ 				}
+ 			}
+ 		}
