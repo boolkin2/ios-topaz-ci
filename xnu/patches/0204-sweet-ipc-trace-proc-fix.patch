@@ -1,0 +1,49 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -963,15 +963,17 @@
+ {
+ 	{
+ 		extern void kprintf(const char *fmt, ...);
+-		struct proc *p = current_proc();
++		extern void proc_selfname(char *, int);
++		extern int proc_selfpid(void);
++		char nm[32];
+ 		static int _swm;
+-		if (p != NULL &&
+-		    (!strcmp(p->p_comm, "SpringBoard") || !strcmp(p->p_comm, "backboardd") ||
+-		    !strcmp(p->p_comm, "watchdogd") || !strcmp(p->p_comm, "tccd")) &&
++		proc_selfname(nm, sizeof(nm));
++		if ((!strcmp(nm, "SpringBoard") || !strcmp(nm, "backboardd") ||
++		    !strcmp(nm, "watchdogd") || !strcmp(nm, "tccd")) &&
+ 		    _swm < 400) {
+ 			_swm++;
+ 			kprintf("SWEET IPC1 %s pid=%d opt=0x%x ss=%u rs=%u rn=%u to=%u\n",
+-			    p->p_comm, proc_pid(p), (unsigned)args->option,
++			    nm, proc_selfpid(), (unsigned)args->option,
+ 			    (unsigned)args->send_size, (unsigned)args->rcv_size,
+ 			    (unsigned)args->rcv_name, (unsigned)args->timeout);
+ 		}
+@@ -1100,15 +1102,17 @@
+ {
+ 	{
+ 		extern void kprintf(const char *fmt, ...);
+-		struct proc *p = current_proc();
++		extern void proc_selfname(char *, int);
++		extern int proc_selfpid(void);
++		char nm[32];
+ 		static int _sw2;
+-		if (p != NULL &&
+-		    (!strcmp(p->p_comm, "SpringBoard") || !strcmp(p->p_comm, "backboardd") ||
+-		    !strcmp(p->p_comm, "watchdogd") || !strcmp(p->p_comm, "tccd")) &&
++		proc_selfname(nm, sizeof(nm));
++		if ((!strcmp(nm, "SpringBoard") || !strcmp(nm, "backboardd") ||
++		    !strcmp(nm, "watchdogd") || !strcmp(nm, "tccd")) &&
+ 		    _sw2 < 400) {
+ 			_sw2++;
+ 			kprintf("SWEET IPC2 %s pid=%d opt=0x%llx ss=%llu rem=%u loc=%u id=0x%x rn=0x%llx rs=0x%llx to=%u\n",
+-			    p->p_comm, proc_pid(p), (unsigned long long)args->options,
++			    nm, proc_selfpid(), (unsigned long long)args->options,
+ 			    (unsigned long long)(args->msgh_bits_and_send_size >> 32),
+ 			    (unsigned)args->msgh_remote_and_local_port,
+ 			    (unsigned)(args->msgh_remote_and_local_port >> 32),
