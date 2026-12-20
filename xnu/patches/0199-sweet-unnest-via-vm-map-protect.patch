@@ -1,0 +1,49 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -320,6 +320,29 @@
+ 	return kren;
+ }
+ 
++/* 0199: let XNU unnest via vm_map_protect(VM_PROT_COPY) on the token range,
++ * which clips to the platform minimum shared-region/twig size (32MB) and
++ * calls vm_map_clip_unnest() safely.  Raw 16K pmap_unnest is unaligned and
++ * panics in pmap_unnest_options_internal(). */
++kern_return_t
++sweet_unnest_token_page(vm_map_t map, uint64_t tp)
++{
++	kern_return_t pr;
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	printf("SWEET UNNEST9 begin page=0x%llx map=%p pmap=%p\n",
++	    (unsigned long long)tp, (void *)map, (void *)vm_map_pmap(map));
++	pr = vm_map_protect(map, tp, tp + 0x4000,
++	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
++	printf("SWEET UNNEST9 protect page=0x%llx kr=0x%x\n",
++	    (unsigned long long)tp, (unsigned)pr);
++	if (pr != KERN_SUCCESS) {
++		return pr;
++	}
++	return sweet_anon_token_page(map, tp);
++}
++
+ #define SWEET_SHARED_REGION_MAX_WRITABLE 64
+ 
+ void
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -940,10 +940,10 @@
+ 			}
+ 			{
+ 				extern uint64_t sweet_shared_region_slide(void);
+-				extern kern_return_t sweet_anon_token_page(vm_map_t, uint64_t);
++				extern kern_return_t sweet_unnest_token_page(vm_map_t, uint64_t);
+ 				uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
+ 				if (user_addr <= tp && tp < user_addr + user_size) {
+-					(void)sweet_anon_token_page(user_map, tp);
++					(void)sweet_unnest_token_page(user_map, tp);
+ 				}
+ 			}
+ 		}
