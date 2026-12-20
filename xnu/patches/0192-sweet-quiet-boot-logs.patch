@@ -1,0 +1,57 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -969,7 +969,7 @@
+ 	}
+ 	if (write) {
+ 		sweet_ufs_wr_seen++;
+-		if (sweet_ufs_wr_seen <= 8u || (sweet_ufs_wr_seen & 0x3fu) == 0u) {
++		if (sweet_ufs_wr_seen <= 4u) {
+ 			printf("SWEET UFS: WR%u lba %llu blocks %u\n",
+ 			    sweet_ufs_wr_seen, lba, count);
+ 		}
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2208,7 +2208,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 		{
+ 			static int sweet_psc2_logged;
+-			if (sweet_psc2_logged < 500) {
++			if (sweet_psc2_logged < 4) {
+ 				sweet_psc2_logged++;
+ 				printf("PSC2 tsd 0x%llx kr 0x%x\n",
+ 				    (unsigned long long)sweet_arg, sweet_kr);
+@@ -2226,7 +2226,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 		{
+ 			static int sweet_psc3_logged;
+-			if (sweet_psc3_logged < 100) {
++			if (sweet_psc3_logged < 4) {
+ 				sweet_psc3_logged++;
+ 				printf("PSC3 cth 0x%llx\n", (unsigned long long)sweet_self);
+ 			}
+diff --git a/bsd/pthread/pthread_shims.c b/bsd/pthread/pthread_shims.c
+--- a/bsd/pthread/pthread_shims.c
++++ b/bsd/pthread/pthread_shims.c
+@@ -497,7 +497,7 @@
+ 	uint32_t count = 0;
+ 	int so = 0, co = 0;
+ 
+-	if (!sweet_abc_wanted(p) || sweet_abc_m_logged >= 600 ||
++	if (!sweet_abc_wanted(p) || sweet_abc_m_logged >= 8 ||
+ 	    strcmp(p->p_comm, "mount") == 0 ||
+ 	    strcmp(p->p_comm, "init_featureflag") == 0 ||
+ 	    strcmp(p->p_comm, "auearlyboot") == 0) {
+diff --git a/bsd/sweet_hfs/core/hfs_readwrite.c b/bsd/sweet_hfs/core/hfs_readwrite.c
+--- a/bsd/sweet_hfs/core/hfs_readwrite.c
++++ b/bsd/sweet_hfs/core/hfs_readwrite.c
+@@ -363,7 +363,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	{
+ 		static unsigned int sweet_hfs_writes;
+-		if (sweet_hfs_writes < 16u) {
++		if (sweet_hfs_writes < 4u) {
+ 			printf("SWEET HFS: vnop_write #%u bytes %lld\n",
+ 			    sweet_hfs_writes, (long long)uio_resid(uio));
+ 		}
