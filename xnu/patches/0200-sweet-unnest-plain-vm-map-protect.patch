@@ -1,0 +1,12 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -334,7 +334,7 @@
+ 	printf("SWEET UNNEST9 begin page=0x%llx map=%p pmap=%p\n",
+ 	    (unsigned long long)tp, (void *)map, (void *)vm_map_pmap(map));
+ 	pr = vm_map_protect(map, tp, tp + 0x4000,
+-	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
++	    VM_PROT_READ | VM_PROT_WRITE, FALSE);
+ 	printf("SWEET UNNEST9 protect page=0x%llx kr=0x%x\n",
+ 	    (unsigned long long)tp, (unsigned)pr);
+ 	if (pr != KERN_SUCCESS) {
