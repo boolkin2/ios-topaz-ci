@@ -1,0 +1,85 @@
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -284,6 +284,42 @@
+ }
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++/* 0191: replace token/zones page with an anonymous private page after the
++ * dyld shared-region VMMAP / cache MMAP; no pmap_unnest, just task-level
++ * overwrite so writes stick regardless of the nested shared region. */
++kern_return_t
++sweet_anon_token_page(vm_map_t map, uint64_t tp)
++{
++	unsigned char *kbuf;
++	int ci = -1, co = -1;
++	kern_return_t kren = KERN_FAILURE;
++	vm_map_offset_t paddr;
++	if (map == VM_MAP_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	kbuf = kalloc_data(0x4000, Z_WAITOK | Z_ZERO);
++	if (kbuf == NULL) {
++		return KERN_NO_SPACE;
++	}
++	ci = copyin((user_addr_t)tp, kbuf, 0x4000);
++	if (ci == 0) {
++		paddr = tp;
++		kren = vm_map_enter(map, &paddr, 0x4000, 0,
++		    VM_MAP_KERNEL_FLAGS_FIXED(.vmf_overwrite = true,
++		    .vm_tag = VM_MEMORY_ANALYSIS_TOOL),
++		    VM_OBJECT_NULL, 0, FALSE,
++		    VM_PROT_READ | VM_PROT_WRITE,
++		    VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
++		if (kren == KERN_SUCCESS) {
++			co = copyout(kbuf, (user_addr_t)tp, 0x4000);
++		}
++	}
++	kfree_data(kbuf, 0x4000);
++	printf("SWEET ANON9 page=0x%llx enter=0x%x ci=%d co=%d\n",
++	    (unsigned long long)tp, (unsigned)kren, ci, co);
++	return kren;
++}
++
+ #define SWEET_SHARED_REGION_MAX_WRITABLE 64
+ 
+ void
+diff --git a/osfmk/vm/vm_user.c b/osfmk/vm/vm_user.c
+--- a/osfmk/vm/vm_user.c
++++ b/osfmk/vm/vm_user.c
+@@ -1190,6 +1190,17 @@
+ 			    (unsigned long long)vmmaddr, (unsigned long long)initial_size,
+ 			    (unsigned)cur_protection, (unsigned)max_protection,
+ 			    (unsigned)kr, (unsigned long long)tp);
++		}
++	}
++#endif
++
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (kr == KERN_SUCCESS) {
++		extern uint64_t sweet_shared_region_slide(void);
++		extern kern_return_t sweet_anon_token_page(vm_map_t, uint64_t);
++		uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
++		if (vmmaddr <= tp && tp < vmmaddr + initial_size) {
++			(void)sweet_anon_token_page(target_map, tp);
+ 		}
+ 	}
+ #endif
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -938,6 +938,14 @@
+ 				    (unsigned long long)user_addr,
+ 				    (unsigned long long)user_size, prot, (unsigned)kr_read, (unsigned)kr_cow);
+ 			}
++			{
++				extern uint64_t sweet_shared_region_slide(void);
++				extern kern_return_t sweet_anon_token_page(vm_map_t, uint64_t);
++				uint64_t tp = 0x1e1d30000ULL + (uint32_t)sweet_shared_region_slide();
++				if (user_addr <= tp && tp < user_addr + user_size) {
++					(void)sweet_anon_token_page(user_map, tp);
++				}
++			}
+ 		}
+ 	}
+ #endif
