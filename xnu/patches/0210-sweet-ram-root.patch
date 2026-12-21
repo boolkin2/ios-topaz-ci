@@ -1,0 +1,225 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1463,13 +1463,122 @@
+ 	return 0;
+ }
+ 
++/* SWEET volatile root writes. Media permission remains su.writable.
++ * Reserve once, before the device becomes visible: no allocation or VM
++ * recursion under sweet_ufs_lock. Indices start at 1; zero means absent. */
++#define SWEET_RAM_SLOTS 16384u
++#define SWEET_RAM_BUCKETS 8192u
++#define SWEET_RAM_BLOCK 4096u
++static vm_offset_t sweet_ram_data;
++static uint32_t sweet_ram_used;
++static uint32_t sweet_ram_head[SWEET_RAM_BUCKETS];
++static struct {
++	uint64_t lba;
++	uint32_t next;
++} sweet_ram_map[SWEET_RAM_SLOTS + 1u];
++
++static int
++sweet_ram_start(const char *want)
++{
++	int ram = 0;
++	PE_parse_boot_argn("ufsrw", &ram, sizeof(ram));
++	if (!ram) {
++		return 0;
++	}
++	if (ram != 1 || su.writable || strcmp(want, "darwin") != 0 ||
++	    su.block_size != SWEET_RAM_BLOCK) {
++		return EINVAL;
++	}
++	vm_offset_t addr = 0;
++	if (kmem_alloc(kernel_map, &addr, SWEET_RAM_SLOTS * SWEET_RAM_BLOCK,
++	    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		return ENOMEM;
++	}
++	sweet_ram_data = addr;
++	return 0;
++}
++
++static bool
++sweet_can_write(void)
++{
++	return su.writable || sweet_ram_data != 0;
++}
++
++static uint32_t
++sweet_ram_slot(uint64_t lba)
++{
++	uint32_t slot = sweet_ram_head[lba % SWEET_RAM_BUCKETS];
++	while (slot && sweet_ram_map[slot].lba != lba) {
++		slot = sweet_ram_map[slot].next;
++	}
++	return slot;
++}
++
++/* Called by strategy under sweet_ufs_lock, after the partition range check.
++ * On partial writes strategy first fetches the latest merged block. */
++static int
++sweet_root_io(uint64_t lba, uint32_t n, bool write)
++{
++	if (!sweet_ram_data) {
++		return sweet_ufs_transfer_blocks(lba, n, write);
++	}
++	if (!n || n > BOUNCE_SIZE / SWEET_RAM_BLOCK || lba < su.first_block ||
++	    n > su.nblocks || lba - su.first_block > su.nblocks - n) {
++		return EINVAL;
++	}
++	uint32_t missing = 0;
++	for (uint32_t i = 0; i < n; ++i) {
++		missing += sweet_ram_slot(lba + i) == 0;
++	}
++	if (write && missing > SWEET_RAM_SLOTS - sweet_ram_used) {
++		static bool warned;
++		if (!warned) {
++			warned = true;
++			printf("SWEET RAM: capacity exceeded, no media fallback\n");
++		}
++		return ENOSPC;
++	}
++	if (!write && missing) {
++		int error = sweet_ufs_transfer_blocks(lba, n, false);
++		if (error || missing == n) {
++			return error;
++		}
++	}
++	uint32_t before = sweet_ram_used;
++	for (uint32_t i = 0; i < n; ++i) {
++		uint32_t slot = sweet_ram_slot(lba + i);
++		if (!slot) {
++			if (!write) {
++				continue;
++			}
++			uint32_t bucket = (uint32_t)((lba + i) % SWEET_RAM_BUCKETS);
++			slot = ++sweet_ram_used;
++			sweet_ram_map[slot].lba = lba + i;
++			sweet_ram_map[slot].next = sweet_ram_head[bucket];
++			sweet_ram_head[bucket] = slot;
++		}
++		uint8_t *ram = (uint8_t *)sweet_ram_data + (slot - 1u) * SWEET_RAM_BLOCK;
++		uint8_t *buf = (uint8_t *)(su.dma + DMA_BOUNCE) + i * SWEET_RAM_BLOCK;
++		if (write) {
++			memcpy(ram, buf, SWEET_RAM_BLOCK);
++		} else {
++			memcpy(buf, ram, SWEET_RAM_BLOCK);
++		}
++	}
++	if ((!before && sweet_ram_used) || before / 4096u != sweet_ram_used / 4096u) {
++		printf("SWEET RAM: dirty blocks %u/%u\n", sweet_ram_used, SWEET_RAM_SLOTS);
++	}
++	return 0;
++}
++/* End volatile root writes. */
++
+ static int
+ sweet_ufs_open(__unused dev_t dev, int flags, __unused int devtype, __unused struct proc *p)
+ {
+ 	if (!su.ready) {
+ 		return ENXIO;
+ 	}
+-	return (flags & FWRITE) && !su.writable ? EROFS : 0;
++	return (flags & FWRITE) && !sweet_can_write() ? EROFS : 0;
+ }
+ 
+ static int
+@@ -1499,7 +1608,7 @@
+ 		error = ENXIO;
+ 		goto done;
+ 	}
+-	if (write && !su.writable) {
++	if (write && !sweet_can_write()) {
+ 		error = EROFS;
+ 		goto done;
+ 	}
+@@ -1533,17 +1642,17 @@
+ 		uint32_t blocks = (skip + want + su.block_size - 1u) / su.block_size;
+ 		uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
+ 		if (!write) {
+-			error = sweet_ufs_transfer_blocks(su.first_block + lba, blocks, false);
++			error = sweet_root_io(su.first_block + lba, blocks, false);
+ 			if (!error) {
+ 				memcpy(vaddr + done, bounce + skip, want);
+ 			}
+ 		} else {
+ 			if (skip || (want % su.block_size)) {
+-				error = sweet_ufs_transfer_blocks(su.first_block + lba, blocks, false);
++				error = sweet_root_io(su.first_block + lba, blocks, false);
+ 			}
+ 			if (!error) {
+ 				memcpy(bounce + skip, vaddr + done, want);
+-				error = sweet_ufs_transfer_blocks(su.first_block + lba, blocks, true);
++				error = sweet_root_io(su.first_block + lba, blocks, true);
+ 			}
+ 		}
+ 		if (error) {
+@@ -1594,13 +1703,13 @@
+ 		*o = su.nblocks * su.block_size / su.secsize;
+ 		return 0;
+ 	case DKIOCISWRITABLE:
+-		*f = su.writable;
++		*f = sweet_can_write();
+ 		return 0;
+ 	case DKIOCGETMAXBLOCKCOUNTREAD:
+ 		*o = BOUNCE_SIZE / su.secsize;
+ 		return 0;
+ 	case DKIOCGETMAXBLOCKCOUNTWRITE:
+-		*o = su.writable ? BOUNCE_SIZE / su.secsize : 0;
++		*o = sweet_can_write() ? BOUNCE_SIZE / su.secsize : 0;
+ 		return 0;
+ 	case DKIOCGETMAXSEGMENTCOUNTREAD:
+ 	case DKIOCGETMAXSEGMENTCOUNTWRITE:
+@@ -1771,6 +1880,10 @@
+ 		return error;
+ 	}
+ 
++	if ((error = sweet_ram_start(want))) {
++		printf("SWEET RAM: startup failed (%d)\n", error);
++		return error;
++	}
+ 	su.bmajor = bdevsw_add(-1, &sweet_ufs_bdevsw);
+ 	if (su.bmajor < 0) {
+ 		return ENXIO;
+@@ -1786,20 +1899,8 @@
+ 	UFS_MARK('U', '0', '9', '0', 1);
+ 	printf("SWEET UFS: \"%s\" LUN %u first %llu, %llu MiB, %s\n",
+ 	    want, su.lun, su.first_block, su.nblocks * su.block_size >> 20,
+-	    su.writable ? "read-write" : "read-only");
+-	if (su.writable) {
+-		/* Probe the write path in free space (block 20000000 of the
+-		 * partition, far beyond the used area): proves whether the
+-		 * driver can put bytes on the media at all. */
+-		uint8_t *b = (uint8_t *)(su.dma + DMA_BOUNCE);
+-		int werr, rerr;
+-		memset(b, 0x5a, su.block_size);
+-		werr = sweet_ufs_transfer_blocks(su.first_block + 20000000ULL, 1, true);
+-		memset(b, 0, su.block_size);
+-		rerr = sweet_ufs_transfer_blocks(su.first_block + 20000000ULL, 1, false);
+-		printf("SWEET UFS: write-probe write=%d read=%d byte=%02x\n",
+-		    werr, rerr, b[0]);
+-	}
++	    sweet_ram_data ? "RAM-RW 64 MiB, media read-only" :
++	    (su.writable ? "read-write" : "read-only"));
+ 	sweet_log_start();
+ 	return 0;
+ }
+@@ -1813,7 +1914,7 @@
+  *   "SWEETLOG" | u32 version | u32 size | u64 total | u64 seq
+  * Read it back from Android with:
+  *   dd if=/dev/block/by-name/darwin bs=4096 skip=$((NBLOCKS-257)) count=257
+- * Disable with boot-arg sweetlog=0.
++ * Opt in with sweetlog=1 on explicitly writable media only.
+  */
+ #define SWEET_LOG_SIZE      (1u << 20)
+ #define SWEET_LOG_BLOCKS    (1u + SWEET_LOG_SIZE / 4096u)
+@@ -1931,7 +2032,7 @@
+ sweet_log_start(void)
+ {
+ 	thread_t thread;
+-	uint32_t on = 1;
++	uint32_t on = 0;
+ 
+ 	if (sweet_log_started) {
+ 		return;
