@@ -1,0 +1,543 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -24,7 +24,7 @@
+ extern void thread_deallocate(thread_t);
+ 
+ /* defined below, called from sweet_ufs_init */
+-static void sweet_log_start(void);
++static void sweet_log_start(const char *want);
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+@@ -702,6 +702,29 @@
+ 	UFS_MARK('U', '0', '7', '2', ((uint32_t)su_sense_asc << 8) | su_sense_ascq);
+ }
+ 
++/* 0211 log gate: only the reserved AD10 tail, never the HFS volume. */
++#define SWEET_LOG_SIZE      (1u << 20)
++#define SWEET_LOG_BLOCKS    (1u + SWEET_LOG_SIZE / 4096u)
++
++static bool sweet_log_enabled;
++
++static bool
++sweet_log_permitted(const uint8_t *cmd, unsigned int size, uint32_t len)
++{
++	if (!sweet_log_enabled || !cmd || size != 10 || cmd[0] != 0x2a ||
++	    cmd[1] != 8 || cmd[6] || cmd[9] || su.block_size != 4096 ||
++	    su.lun != 2 || su.first_block != 98742264ULL || su.nblocks != 26214400ULL ||
++	    su.first_block + su.nblocks > su.device_blocks) {
++		return false;
++	}
++	uint64_t end = su.first_block + su.nblocks;
++	uint64_t lba = ((uint32_t)cmd[2] << 24) | (cmd[3] << 16) | (cmd[4] << 8) | cmd[5];
++	uint32_t n = (cmd[7] << 8) | cmd[8];
++	return n && n <= BOUNCE_SIZE / 4096u && len == n * 4096u &&
++	       lba >= end - SWEET_LOG_BLOCKS && lba + n <= end;
++}
++/* End log gate */
++
+ static int
+ sweet_ufs_scsi_attempt(const uint8_t *cdb, unsigned int cdb_len, uint32_t len, bool write)
+ {
+@@ -715,7 +738,7 @@
+ 	bool trace_tur = cdb_len == 0 || (cdb_len == 6 && cdb[0] == 0x00);
+ 	int list_error;
+ 
+-	if (write && !su.writable) {
++	if (write && !su.writable && !sweet_log_permitted(cdb, cdb_len, len)) {
+ 		return EROFS;
+ 	}
+ 	list_error = sweet_ufs_check_utrl(su.dma_pa + DMA_UTRL);
+@@ -1901,7 +1924,7 @@
+ 	    want, su.lun, su.first_block, su.nblocks * su.block_size >> 20,
+ 	    sweet_ram_data ? "RAM-RW 64 MiB, media read-only" :
+ 	    (su.writable ? "read-write" : "read-only"));
+-	sweet_log_start();
++	sweet_log_start(want);
+ 	return 0;
+ }
+ 
+@@ -1914,11 +1937,8 @@
+  *   "SWEETLOG" | u32 version | u32 size | u64 total | u64 seq
+  * Read it back from Android with:
+  *   dd if=/dev/block/by-name/darwin bs=4096 skip=$((NBLOCKS-257)) count=257
+- * Opt in with sweetlog=1 on explicitly writable media only.
++ * 0211: reserved AD10 tail only, outside iOSRoot. Disable with sweetlog=0.
+  */
+-#define SWEET_LOG_SIZE      (1u << 20)
+-#define SWEET_LOG_BLOCKS    (1u + SWEET_LOG_SIZE / 4096u)
+-
+ struct sweet_log_header {
+ 	char magic[8];
+ 	uint32_t version;
+@@ -1927,6 +1947,64 @@
+ 	uint64_t seq;
+ };
+ 
++/* Checked while holding the UFS lock. Refuse expanded volumes and
++ * unrecognised data. Existing SWEETLOG v1 is the reserved log format. */
++static bool
++sweet_log_tail_ok(const char *want)
++{
++	if (strcmp(want, "darwin") || !sweet_ram_data || su.writable ||
++	    su.lun != 2 || su.first_block != 98742264ULL || su.nblocks != 26214400ULL ||
++	    su.block_size != 4096 || su.first_block + su.nblocks > su.device_blocks) {
++		return false;
++	}
++	uint8_t *b = (uint8_t *)(su.dma + DMA_BOUNCE);
++	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
++	const uint8_t geometry[] = {0, 0, 16, 0, 0, 64, 0, 0}; /* 4096 x 4194304 */
++	if (sweet_ufs_transfer_blocks(su.first_block, 1, false) ||
++	    memcmp(b + 1024, "H+\000\004", 4) || memcmp(b + 1064, geometry, 8) ||
++	    sweet_ufs_transfer_blocks(base, 1, false)) {
++		return false;
++	}
++	struct sweet_log_header old;
++	memcpy(&old, b, sizeof(old));
++	if (!memcmp(old.magic, "SWEETLOG", 8) && old.version == 1 && old.size == SWEET_LOG_SIZE) {
++		return true;
++	}
++	for (unsigned i = 0; i < 4096; ++i) {
++		if (b[i]) {
++			return false;
++		}
++	}
++	if (sweet_ufs_transfer_blocks(base + 1, SWEET_LOG_BLOCKS - 1, false)) {
++		return false;
++	}
++	for (unsigned i = 0; i < SWEET_LOG_SIZE; ++i) {
++		if (b[i]) {
++			return false;
++		}
++	}
++	return true;
++}
++
++/* WRITE(10) with FUA. No global writable switch, even during a flush. */
++static int
++sweet_log_write(uint64_t lba, uint32_t count)
++{
++	if (lba > UINT32_MAX || !count || count > BOUNCE_SIZE / 4096u) {
++		return EROFS;
++	}
++	uint8_t cdb[10] = {
++		0x2a, 8, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
++		(uint8_t)(lba >> 8), (uint8_t)lba, 0,
++		(uint8_t)(count >> 8), (uint8_t)count, 0
++	};
++	uint32_t len = count * 4096u;
++	if (!sweet_log_permitted(cdb, sizeof(cdb), len)) {
++		return EROFS;
++	}
++	return sweet_ufs_scsi(cdb, sizeof(cdb), len, true);
++}
++
+ static char sweet_log_ring[SWEET_LOG_SIZE];
+ static volatile uint64_t sweet_log_total;
+ static int sweet_log_chan;
+@@ -1941,18 +2019,28 @@
+ 		return;
+ 	}
+ 	uint64_t at = sweet_log_total;
+-	sweet_log_total = at + (uint64_t)size;
+ 	for (int i = 0; i < size; i++) {
+ 		sweet_log_ring[(at + (uint64_t)i) % SWEET_LOG_SIZE] = c[i];
+ 	}
++	__atomic_store_n(&sweet_log_total, at + (uint64_t)size, __ATOMIC_RELEASE);
+ }
+ 
+ /* Persist the ring bytes added since the last successful flush. */
+ static int
+-sweet_log_flush_blocks(void)
++sweet_log_flush_blocks(bool urgent)
+ {
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+-	uint64_t total = sweet_log_total;
++	if (!su.ready || !sweet_log_enabled) {
++		return 0;
++	}
++	if (urgent) {
++		if (!lck_mtx_try_lock(&sweet_ufs_lock)) {
++			return 0;
++		}
++	} else {
++		lck_mtx_lock(&sweet_ufs_lock);
++	}
++	uint64_t total = __atomic_load_n(&sweet_log_total, __ATOMIC_ACQUIRE);
+ 	uint64_t flushed = sweet_log_flushed;
+ 	uint64_t pos = (total - flushed >= SWEET_LOG_SIZE) ?
+ 	    total - SWEET_LOG_SIZE : flushed;
+@@ -1961,10 +2049,10 @@
+ 	uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
+ 	int error = 0;
+ 
+-	if (!su.ready || !su.writable || total == flushed) {
++	if (total == flushed) {
++		lck_mtx_unlock(&sweet_ufs_lock);
+ 		return 0;
+ 	}
+-	lck_mtx_lock(&sweet_ufs_lock);
+ 	while (p < end && !error) {
+ 		uint32_t blk = (uint32_t)((p % SWEET_LOG_SIZE) / 4096u);
+ 		uint32_t nblk = (uint32_t)((end - p) >> 12);
+@@ -1980,7 +2068,7 @@
+ 		}
+ 		memcpy(bounce, sweet_log_ring + (uint64_t)blk * 4096u,
+ 		    (size_t)nblk * 4096u);
+-		error = sweet_ufs_transfer_blocks(base + 1u + blk, nblk, true);
++		error = sweet_log_write(base + 1u + blk, nblk);
+ 		p += (uint64_t)nblk * 4096u;
+ 	}
+ 	if (!error) {
+@@ -1993,7 +2081,8 @@
+ 		h.seq = ++sweet_log_seq;
+ 		memset(bounce, 0, 4096);
+ 		memcpy(bounce, &h, sizeof(h));
+-		error = sweet_ufs_transfer_blocks(base, 1, true);
++		memcpy(bounce + sizeof(h), "AD100211", 8);
++		error = sweet_log_write(base, 1);
+ 		if (!error && total > sweet_log_flushed) {
+ 			sweet_log_flushed = total;
+ 		}
+@@ -2005,7 +2094,7 @@
+ void
+ sweet_log_flush_now(void)
+ {
+-	(void)sweet_log_flush_blocks();
++	(void)sweet_log_flush_blocks(true);
+ }
+ 
+ static void
+@@ -2013,37 +2102,60 @@
+ {
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+ 
+-	printf("SWEET LOG: console log at partition block 0x%llx (%u KiB)\n",
++	unsigned failures = 0;
++	printf("SWEET LOG: 0211 console log at partition block 0x%llx (%u KiB)\n",
+ 	    base, (unsigned)((SWEET_LOG_BLOCKS * 4096u) >> 10));
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog",
+-		    hz > 10 ? hz / 10 : 1);
++		    hz > 1 ? hz : 1);
+ 		if (sweet_log_total == sweet_log_flushed) {
+ 			continue;
+ 		}
+-		if (sweet_log_flush_blocks() != 0) {
+-			printf("SWEET LOG: write failed\n");
+-			return;
++		int error = sweet_log_flush_blocks(false);
++		if (error) {
++			if (++failures <= 3) {
++				printf("SWEET LOG: flush err=%d, retrying\n", error);
++			}
++			if (failures >= 3) {
++				(void)tsleep(&sweet_log_chan, PZERO, "logdelay", hz * 5);
++			}
++		} else {
++			failures = 0;
++			static bool reported;
++			if (!reported && sweet_log_flushed) {
++				reported = true;
++				printf("SWEET LOG: 0211 first tail commit OK\n");
++			}
+ 		}
+ 	}
+ }
+ 
+ static void
+-sweet_log_start(void)
++sweet_log_start(const char *want)
+ {
+ 	thread_t thread;
+-	uint32_t on = 0;
++	uint32_t on = 1;
+ 
+ 	if (sweet_log_started) {
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("sweetlog", &on, sizeof(on));
+-	if (!on || !su.writable || su.nblocks < 2u * SWEET_LOG_BLOCKS) {
++	if (!on) {
+ 		return;
+ 	}
+-	sweet_log_started = 1;
++	lck_mtx_lock(&sweet_ufs_lock);
++	sweet_log_enabled = sweet_log_tail_ok(want);
++	lck_mtx_unlock(&sweet_ufs_lock);
++	if (!sweet_log_enabled) {
++		printf("SWEET LOG: tail check failed, no writes\n");
++		return;
++	}
+ 	if (kernel_thread_start(sweet_log_thread, NULL, &thread) == KERN_SUCCESS) {
++		sweet_log_started = 1;
+ 		thread_deallocate(thread);
++	} else {
++		sweet_log_enabled = false;
++		printf("SWEET LOG: thread start failed\n");
+ 	}
+ }
+ 
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -85,8 +85,8 @@
+  * A zero UFS count does not exclude I/O on another thread. */
+ extern void sweet_wait_clock(uint64_t *, uint64_t *, uint64_t *);
+ struct sweet_wait {
+-	uint64_t owner, wall, cpu, run, elapsed[4];
+-	unsigned count[4];
++	uint64_t owner, wall, cpu, run, elapsed[10];
++	unsigned count[10];
+ };
+ static struct sweet_wait sweet_slots[4];
+ static unsigned sweet_active;
+@@ -107,7 +107,7 @@
+ 		struct sweet_wait *v = &sweet_slots[i];
+ 		if (__atomic_compare_exchange_n(&v->owner, &empty, tid, 0,
+ 		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+-			for (unsigned k = 0; k < 4; ++k) {
++			for (unsigned k = 0; k < 10; ++k) {
+ 				v->elapsed[k] = 0;
+ 				v->count[k] = 0;
+ 			}
+@@ -123,7 +123,7 @@
+ uint64_t
+ sweet_wait_mark(unsigned kind, uint64_t start)
+ {
+-	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind >= 4) {
++	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind >= 10) {
+ 		return 0;
+ 	}
+ 	uint64_t tid = thread_tid(current_thread());
+@@ -169,6 +169,19 @@
+ 		    sweet_us(v->elapsed[0]), sweet_us(v->elapsed[1]),
+ 		    sweet_us(v->elapsed[2]), sweet_us(v->elapsed[3]),
+ 		    v->count[0], v->count[1], v->count[2], v->count[3]);
++	}
++	/* Nested wall times, not additive. Keep a separate slow-only budget. */
++	static unsigned paths[2];
++	if (sweet_us(wall) >= 50000 &&
++	    __atomic_add_fetch(&paths[which], 1u, __ATOMIC_RELAXED) <= 48) {
++		printf("SWEET PATH %s pid=%d pv=%d tid=%llu q=%u err=%d us=%llu "
++		    "namei=%llu walk=%llu cache=%llu auth=%llu fs=%llu found=%llu link=%llu "
++		    "n=%u/%u/%u/%u/%u/%u\n", p->p_comm, proc_getpid(p), proc_pidversion(p),
++		    (unsigned long long)v->owner, q, error, sweet_us(wall),
++		    sweet_us(v->elapsed[0]), sweet_us(v->elapsed[4]), sweet_us(v->elapsed[5]),
++		    sweet_us(v->elapsed[6]), sweet_us(v->elapsed[7]), sweet_us(v->elapsed[8]),
++		    sweet_us(v->elapsed[9]), v->count[4], v->count[5], v->count[6],
++		    v->count[7], v->count[8], v->count[9]);
+ 	}
+ 	__atomic_fetch_sub(&sweet_active, 1u, __ATOMIC_RELAXED);
+ 	__atomic_store_n(&v->owner, 0, __ATOMIC_RELEASE);
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -105,6 +105,22 @@
+  * Example:  "/.vol/1/2"
+  */
+ #define VOLFS_MIN_PATH_LEN  9
++
++/* 0211: preserve each operation's int result, including retry/error paths.
++ * Only openat slots owned by this thread accumulate time. No path strings. */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++extern uint64_t sweet_wait_mark(unsigned, uint64_t);
++#define SWEET_PATH(kind, operation) ({                                 \
++	uint64_t sp_begin = sweet_wait_mark((kind), 0);                 \
++	int sp_result = (operation);                                   \
++	if (sp_begin) {                                                \
++		(void)sweet_wait_mark((kind), sp_begin);               \
++	}                                                              \
++	sp_result;                                                     \
++})
++#else
++#define SWEET_PATH(kind, operation) (operation)
++#endif
+ 
+ 
+ #if CONFIG_VOLFS
+@@ -461,7 +477,7 @@
+ 		ndp->ni_startdir = dp;
+ 		dp = NULLVP;
+ 
+-		if ((error = lookup(ndp))) {
++		if ((error = SWEET_PATH(4, lookup(ndp)))) {
+ 			goto error_out;
+ 		}
+ 
+@@ -498,7 +514,7 @@
+ 
+ continue_symlink:
+ 		/* Gives us a new path to process, and a starting dir */
+-		error = lookup_handle_symlink(ndp, &dp, &dp_has_iocount, ctx);
++		error = SWEET_PATH(9, lookup_handle_symlink(ndp, &dp, &dp_has_iocount, ctx));
+ 		if (error != 0) {
+ 			break;
+ 		}
+@@ -1142,7 +1158,7 @@
+ 	atroot = 0;
+ 	ndp->ni_vp = NULLVP;
+ 
+-	if ((error = cache_lookup_path(ndp, cnp, dp, ctx, &dp_authorized, last_dp))) {
++	if ((error = SWEET_PATH(5, cache_lookup_path(ndp, cnp, dp, ctx, &dp_authorized, last_dp)))) {
+ 		dp = NULLVP;
+ 		goto bad;
+ 	}
+@@ -1276,7 +1292,7 @@
+ 		goto lookup_error;
+ 	}
+ 	if ((cnp->cn_flags & DONOTAUTH) != DONOTAUTH) {
+-		error = lookup_authorize_search(dp, cnp, dp_authorized, ctx);
++		error = SWEET_PATH(6, lookup_authorize_search(dp, cnp, dp_authorized, ctx));
+ 		if (error) {
+ 			goto lookup_error;
+ 		}
+@@ -1321,7 +1337,7 @@
+ 	 * not fix whether or not you should or should not get /tmp/a vs. /foo/b.
+ 	 */
+ 
+-	error = VNOP_LOOKUP(dp, &ndp->ni_vp, cnp, ctx);
++	error = SWEET_PATH(7, VNOP_LOOKUP(dp, &ndp->ni_vp, cnp, ctx));
+ 
+ 	if (error) {
+ lookup_error:
+@@ -1397,7 +1413,7 @@
+ 	}
+ returned_from_lookup_path:
+ 	/* We'll always have an iocount on ni_vp when this finishes. */
+-	error = lookup_handle_found_vnode(ndp, cnp, rdonly, vbusyflags, &keep_going, nc_generation, wantparent, atroot, ctx);
++	error = SWEET_PATH(8, lookup_handle_found_vnode(ndp, cnp, rdonly, vbusyflags, &keep_going, nc_generation, wantparent, atroot, ctx));
+ 	if (error != 0) {
+ 		goto bad2;
+ 	}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -149,12 +149,12 @@
+ 	return *(volatile uint32_t *)(base + off);
+ }
+ 
+-static void
++static const char *
+ mtk_fb_present(AppleCLCD *fb)
+ {
+ 	uint64_t now = mach_absolute_time();
+ 	if (now < fb->fPresentDeadline)
+-		return;
++		return "throttled";
+ 	clock_interval_to_deadline(MTK_FB_PRESENT_US, NSEC_PER_USEC, &fb->fPresentDeadline);
+ 
+ 	/* Framebuffer writers use WCOMB (Normal Non-Cacheable) mappings:
+@@ -174,9 +174,10 @@
+ 	mtk_fb_wr32(fb->fDsi, 0x00, 1u);
+ 	for (unsigned int i = 0; i < 8000000; i++) {
+ 		if ((mtk_fb_rd32(fb->fDsi, 0x0c) & 0x80000000u) == 0u)
+-			return;
++			return "dsi-idle";
+ 	}
+ 	IOLog("MTK FB: DSI present timeout\n");
++	return "dsi-timeout";
+ }
+ 
+ bool
+@@ -279,12 +280,27 @@
+ 
+ static uint32_t sweet_fb_swaps_logged;
+ 
++/* Console mirror remains active in SWEETLOG even after display text mutes. */
++static void
++sweet_fb_event(const char *event, uint32_t a, uint32_t b, uint32_t c, unsigned *counter)
++{
++	if (__atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED) < 12u) {
++		char name[32] = {};
++		proc_selfname(name, sizeof(name));
++		IOLog("SWEET PANEL: %s %s pid=%d a=%u b=%u c=%u\n",
++		    event, name, proc_selfpid(), a, b, c);
++	}
++}
++
+ /* Copy each enabled layer's surface into the panel memory (no scaling). */
+ void
+ AppleCLCD::swap(const uint8_t *rec)
+ {
+ 	uint32_t mask = get32(rec, 0x104);
+ 	bool presented = false;
++	uint32_t resolved = 0, direct = 0, copied = 0;
++	static unsigned attempts;
++	sweet_fb_event("swap", get32(rec, 0x50), mask, 0, &attempts);
+ 
+ 	if (!fConsolePaused) {
+ 		fConsolePaused = true;
+@@ -319,7 +335,9 @@
+ 			OSSafeReleaseNULL(s);
+ 			continue;
+ 		}
++		resolved++;
+ 		if (s == fSurface) {
++			direct++;
+ 			/* CoreAnimation drew straight into the panel memory: nothing to
+ 			 * copy, just trigger the panel once after the layer loop. */
+ 			presented = true;
+@@ -362,15 +380,19 @@
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+ 				    (size_t)w * 4);
+ 			}
++			copied++;
+ 			presented = true;
+ 		}
+ 		s->release();
+ 	}
++	const char *result = "no-present";
+ 	if (presented) {
+ 		sweet_fb_ui_active = 1;    /* CA drives the panel from now on */
+-		mtk_fb_present(this);
++		result = mtk_fb_present(this);
+ 	}
+ 	IOLockUnlock(fLock);
++	static unsigned results;
++	sweet_fb_event(result, resolved, direct, copied, &results);
+ }
+ 
+ bool
+@@ -387,10 +409,13 @@
+ IOMobileFramebufferUserClient::start(IOService *provider)
+ {
+ 	fFB = OSDynamicCast(AppleCLCD, provider);
++	static unsigned starts;
+ 	if (fFB == NULL || !IOUserClient::start(provider)) {
++		sweet_fb_event("attach-fail", fFB != NULL, 0, 0, &starts);
+ 		return false;
+ 	}
+ 	fFB->addClient(this);
++	sweet_fb_event("attached", fFB->fWidth, fFB->fHeight, fFB->fRowBytes, &starts);
+ 	return true;
+ }
+ 
+@@ -455,6 +480,10 @@
+ 	switch (selector) {
+ 	case kSweetFBGetLayerDefaultSurface:
+ 		out[0] = sweet_surface_port_in_task(fFB->fSurface, fTask);
++		{
++			static unsigned exports;
++			sweet_fb_event("default-surface", out[0] != 0, fFB->fWidth, fFB->fHeight, &exports);
++		}
+ 		outCount = 1;
+ 		break;
+ 	case kSweetFBSwapBegin:
+@@ -464,9 +493,15 @@
+ 		outCount = 1;
+ 		break;
+ 	case kSweetFBSwapEnd: {
++		static unsigned ends;
++		sweet_fb_event("selector5", args->structureInputSize,
++		    args->structureInputDescriptor != NULL, SWEET_FB_SWAP_REC_SIZE, &ends);
+ 		uint8_t rec[SWEET_FB_SWAP_REC_SIZE];
+ 		if (args->structureInputDescriptor != NULL ||
+ 		    args->structureInputSize < SWEET_FB_SWAP_REC_SIZE) {
++			static unsigned rejected;
++			sweet_fb_event("reject5", args->structureInputSize,
++			    args->structureInputDescriptor != NULL, SWEET_FB_SWAP_REC_SIZE, &rejected);
+ 			ret = kIOReturnBadArgument;
+ 			break;
+ 		}
