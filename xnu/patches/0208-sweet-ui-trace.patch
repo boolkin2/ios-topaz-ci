@@ -1,0 +1,267 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -79,6 +79,51 @@
+ extern int mach_trap_count;
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* 0208: boot-limited trace. No kprintf dependency or logging in vm_fault.
++ * Per-name/channel budgets, not per PID. PID, exec version and TID are
++ * recorded for correlation. No raw IPC payloads, pointers or thread tokens. */
++extern uint64_t sweet_ui_faults(void);
++unsigned sweet_ui_trace(unsigned, unsigned, uint64_t);
++unsigned
++sweet_ui_trace(unsigned kind, unsigned code, uint64_t size)
++{
++	static const char * const labels[] = { "SYS", "IPC1", "IPC2", "MMAP2", "BTR", "MP" };
++	static const unsigned budget[] = { 48, 8, 8, 16, 4, 8 };
++	static unsigned counts[2][6], serial;
++	proc_t p = current_proc();
++	if (!p || kind >= 6) {
++		return 0;
++	}
++	unsigned slot;
++	if (!strcmp(p->p_comm, "SpringBoard")) {
++		slot = 0;
++	} else if (!strcmp(p->p_comm, "backboardd")) {
++		slot = 1;
++	} else {
++		return 0;
++	}
++	if (kind == 0) {
++		if (code == SYS_bsdthread_register) {
++			kind = 4;
++		} else if (code == SYS_mprotect) {
++			kind = 5;
++		}
++	}
++	unsigned n = __atomic_add_fetch(&counts[slot][kind], 1u, __ATOMIC_RELAXED);
++	/* After the initial burst, only sparse powers of two. */
++	if (!n || (n > budget[kind] && (n > 4096 || (n & (n - 1))))) {
++		return 0;
++	}
++	unsigned seq = __atomic_add_fetch(&serial, 1u, __ATOMIC_RELAXED);
++	printf("SWEET UI %s %s pid=%d pv=%d tid=%llu q=%u n=%u c=%u sz=%llu f=%llu\n",
++	    labels[kind], p->p_comm, proc_getpid(p), proc_pidversion(p),
++	    (unsigned long long)thread_tid(current_thread()), seq, n, code,
++	    (unsigned long long)size, (unsigned long long)sweet_ui_faults());
++	return seq;
++}
++#endif
++
+ /*
+  * Function:	unix_syscall
+  *
+@@ -101,19 +146,6 @@
+ 	uthread_reset_proc_refcount(uthread);
+ 
+ 	code = arm_get_syscall_number(state);
+-	{
+-		extern void kprintf(const char *fmt, ...);
+-		static int _uss;
+-		if (!strcmp(proc->p_comm, "SpringBoard") || !strcmp(proc->p_comm, "backboardd") ||
+-		    !strcmp(proc->p_comm, "watchdogd") || !strcmp(proc->p_comm, "tccd")) {
+-			if (_uss < 500) {
+-				_uss++;
+-				kprintf("SWEET SYS %s pid=%d tid=%llu code=%u\n",
+-				    proc->p_comm, proc_pid(proc),
+-				    (unsigned long long)thread_tid(current_thread()), (unsigned)code);
+-			}
+-		}
+-	}
+ 
+ #define unix_syscall_kprintf(x...)      /* kprintf("unix_syscall: " x) */
+ 
+@@ -212,7 +244,18 @@
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	unsigned sweet_seq = sweet_ui_trace(0, (unsigned)code, 0);
++#endif
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* Only synchronous returns have a RET. Never dereference proc after exec. */
++	if (sweet_seq) {
++		printf("SWEET UI RET q=%u tid=%llu err=%d f=%llu\n", sweet_seq,
++		    (unsigned long long)thread_tid(current_thread()), error,
++		    (unsigned long long)sweet_ui_faults());
++	}
++#endif
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+ 
+ #if CONFIG_MACF
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -961,23 +961,12 @@
+ mach_msg_overwrite_trap(
+ 	struct mach_msg_overwrite_trap_args *args)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	{
+-		extern void kprintf(const char *fmt, ...);
+-		extern void proc_selfname(char *, int);
+-		extern int proc_selfpid(void);
+-		char nm[32];
+-		static int _swm;
+-		proc_selfname(nm, sizeof(nm));
+-		if ((!strcmp(nm, "SpringBoard") || !strcmp(nm, "backboardd") ||
+-		    !strcmp(nm, "watchdogd") || !strcmp(nm, "tccd")) &&
+-		    _swm < 400) {
+-			_swm++;
+-			kprintf("SWEET IPC1 %s pid=%d opt=0x%x ss=%u rs=%u rn=%u to=%u\n",
+-			    nm, proc_selfpid(), (unsigned)args->option,
+-			    (unsigned)args->send_size, (unsigned)args->rcv_size,
+-			    (unsigned)args->rcv_name, (unsigned)args->timeout);
+-		}
+-	}
++		extern unsigned sweet_ui_trace(unsigned, unsigned, uint64_t);
++		(void)sweet_ui_trace(1, (unsigned)args->option, (uint64_t)args->send_size);
++	}
++#endif
+ #if XNU_TARGET_OS_OSX || XNU_TARGET_OS_IOS
+ 	mach_msg_return_t       mr;
+ 	bool                    filter_nonfatal;
+@@ -1100,28 +1089,12 @@
+ mach_msg2_trap(
+ 	struct mach_msg2_trap_args *args)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	{
+-		extern void kprintf(const char *fmt, ...);
+-		extern void proc_selfname(char *, int);
+-		extern int proc_selfpid(void);
+-		char nm[32];
+-		static int _sw2;
+-		proc_selfname(nm, sizeof(nm));
+-		if ((!strcmp(nm, "SpringBoard") || !strcmp(nm, "backboardd") ||
+-		    !strcmp(nm, "watchdogd") || !strcmp(nm, "tccd")) &&
+-		    _sw2 < 400) {
+-			_sw2++;
+-			kprintf("SWEET IPC2 %s pid=%d opt=0x%llx ss=%llu rem=%u loc=%u id=0x%x rn=0x%llx rs=0x%llx to=%u\n",
+-			    nm, proc_selfpid(), (unsigned long long)args->options,
+-			    (unsigned long long)(args->msgh_bits_and_send_size >> 32),
+-			    (unsigned)args->msgh_remote_and_local_port,
+-			    (unsigned)(args->msgh_remote_and_local_port >> 32),
+-			    (unsigned)(args->msgh_voucher_and_id >> 32),
+-			    (unsigned long long)args->desc_count_and_rcv_name,
+-			    (unsigned long long)args->rcv_size_and_priority,
+-			    (unsigned)args->timeout);
+-		}
+-	}
++		extern unsigned sweet_ui_trace(unsigned, unsigned, uint64_t);
++		(void)sweet_ui_trace(2, (unsigned)args->options, (uint64_t)(args->msgh_bits_and_send_size >> 32));
++	}
++#endif
+ 	mach_port_name_t rcv_name, sync_send;
+ 	mach_vm_address_t msg_addr, aux_addr;
+ 	mach_msg_size_t   msg_send_size, max_msg_rcv_size,
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -213,15 +213,8 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	{
+-		extern void kprintf(const char *fmt, ...);
+-		static int _smm;
+-		if (!strcmp(p->p_comm, "SpringBoard") && _smm < 300) {
+-			_smm++;
+-			kprintf("SWEET MMAP2 %s pid=%d addr=0x%llx len=0x%llx prot=0x%x flags=0x%x fd=%d\n",
+-			    p->p_comm, proc_pid(p), (unsigned long long)uap->addr,
+-			    (unsigned long long)uap->len, (unsigned)uap->prot,
+-			    (unsigned)uap->flags, uap->fd);
+-		}
++		extern unsigned sweet_ui_trace(unsigned, unsigned, uint64_t);
++		(void)sweet_ui_trace(3, (unsigned)uap->prot, (uint64_t)uap->len);
+ 	}
+ #endif
+ 
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -3874,6 +3874,16 @@
+ 	           NULL);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* Read the existing task counter at syscall/IPC boundaries only. */
++uint64_t sweet_ui_faults(void);
++uint64_t
++sweet_ui_faults(void)
++{
++	return counter_load(&current_task()->faults);
++}
++#endif
++
+ kern_return_t
+ vm_fault(
+ 	vm_map_t        map,
+@@ -3885,21 +3895,6 @@
+ 	pmap_t          caller_pmap,
+ 	vm_map_offset_t caller_pmap_addr)
+ {
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	{
+-		extern void kprintf(const char *fmt, ...);
+-		extern void proc_selfname(char *, int);
+-		extern int proc_selfpid(void);
+-		char nm[32];
+-		static int _svf;
+-		proc_selfname(nm, sizeof(nm));
+-		if (!strcmp(nm, "SpringBoard") && _svf < 300) {
+-			_svf++;
+-			kprintf("SWEET FAULT %s pid=%d va=0x%llx prot=0x%x\n",
+-			    nm, proc_selfpid(), (unsigned long long)vaddr, (unsigned)fault_type);
+-		}
+-	}
+-#endif
+ 	return vm_fault_internal(map, vaddr, fault_type, change_wiring, wire_tag,
+ 	           interruptible, caller_pmap, caller_pmap_addr,
+ 	           NULL);
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -720,7 +720,8 @@
+ static uint32_t fbcon_width, fbcon_height, fbcon_stride;
+ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
+ 
+-#define SWEET_CON_RING_SIZE     32768U
++#define SWEET_CON_RING_SIZE     131072U
++const uint32_t sweet_con_ring_size = SWEET_CON_RING_SIZE;
+ char sweet_con_ring[SWEET_CON_RING_SIZE] __attribute__((aligned(64)));
+ volatile uint32_t sweet_con_head;
+ 
+diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
+--- a/osfmk/kern/sweet_usb_log.c
++++ b/osfmk/kern/sweet_usb_log.c
+@@ -45,6 +45,7 @@
+ static volatile uint32_t *sweet_usb_mac;
+ static unsigned int sweet_usb_sent;
+ extern char sweet_con_ring[];
++extern const uint32_t sweet_con_ring_size;
+ extern volatile uint32_t sweet_con_head;
+ static uint32_t sweet_con_sent;
+ static int sweet_usb_init_done;
+@@ -247,8 +248,8 @@
+ 				unsigned char cons_buf[SWEET_USB_CHUNK] __attribute__((aligned(4)));
+ 				uint32_t made = 0;
+ 				uint32_t sent0 = sweet_con_sent;
+-				if (con_head - sweet_con_sent > 32768u) {
+-					sweet_con_sent = (con_head - 32768u + 15u) & ~15u;
++				if (con_head - sweet_con_sent > sweet_con_ring_size) {
++					sweet_con_sent = (con_head - sweet_con_ring_size + 15u) & ~15u;
+ 					sent0 = sweet_con_sent;
+ 				}
+ 				while (sweet_con_sent + 16u <= con_head && made + 32u <= SWEET_USB_CHUNK) {
+@@ -256,7 +257,7 @@
+ 					uint32_t x = 0;
+ 					uint32_t *w = (uint32_t *)(void *)(cons_buf + made);
+ 					for (unsigned int k = 0; k < 16u; k++) {
+-						t[k] = (unsigned char)sweet_con_ring[(sweet_con_sent + k) & 32767u];
++						t[k] = (unsigned char)sweet_con_ring[(sweet_con_sent + k) & (sweet_con_ring_size - 1u)];
+ 					}
+ 					w[0] = 0x534E4F43u;
+ 					w[1] = sweet_con_sent;
