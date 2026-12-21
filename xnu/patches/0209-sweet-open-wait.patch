@@ -1,0 +1,216 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -80,6 +80,100 @@
+ #endif
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++/* 0209: only the current thread writes its slot. No path, token or pointer
++ * logging. Stage spans may overlap (e.g. direct UFS within namei).
++ * A zero UFS count does not exclude I/O on another thread. */
++extern void sweet_wait_clock(uint64_t *, uint64_t *, uint64_t *);
++struct sweet_wait {
++	uint64_t owner, wall, cpu, run, elapsed[4];
++	unsigned count[4];
++};
++static struct sweet_wait sweet_slots[4];
++static unsigned sweet_active;
++
++static struct sweet_wait *
++sweet_enter(proc_t p, unsigned code)
++{
++	if ((code != SYS_openat && code != SYS_openat_nocancel) ||
++	    (strcmp(p->p_comm, "SpringBoard") && strcmp(p->p_comm, "backboardd"))) {
++		return NULL;
++	}
++	uint64_t tid = thread_tid(current_thread());
++	if (!tid) {
++		return NULL;
++	}
++	for (unsigned i = 0; i < 4; ++i) {
++		uint64_t empty = 0;
++		struct sweet_wait *v = &sweet_slots[i];
++		if (__atomic_compare_exchange_n(&v->owner, &empty, tid, 0,
++		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++			for (unsigned k = 0; k < 4; ++k) {
++				v->elapsed[k] = 0;
++				v->count[k] = 0;
++			}
++			__atomic_fetch_add(&sweet_active, 1u, __ATOMIC_RELAXED);
++			sweet_wait_clock(&v->wall, &v->cpu, &v->run);
++			return v;
++		}
++	}
++	return NULL;
++}
++
++uint64_t sweet_wait_mark(unsigned, uint64_t);
++uint64_t
++sweet_wait_mark(unsigned kind, uint64_t start)
++{
++	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind >= 4) {
++		return 0;
++	}
++	uint64_t tid = thread_tid(current_thread());
++	for (unsigned i = 0; i < 4; ++i) {
++		struct sweet_wait *v = &sweet_slots[i];
++		if (tid && __atomic_load_n(&v->owner, __ATOMIC_ACQUIRE) == tid) {
++			uint64_t now = mach_absolute_time();
++			if (start) {
++				v->elapsed[kind] += now - start;
++				++v->count[kind];
++			}
++			return now;
++		}
++	}
++	return 0;
++}
++
++static unsigned long long
++sweet_us(uint64_t delta)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(delta, &ns);
++	return ns / 1000;
++}
++
++static void
++sweet_leave(struct sweet_wait *v, proc_t p, unsigned q, int error)
++{
++	uint64_t wall, cpu, run;
++	static unsigned emitted[2];
++	sweet_wait_clock(&wall, &cpu, &run);
++	wall -= v->wall;
++	cpu -= v->cpu;
++	run -= v->run;
++	unsigned which = !strcmp(p->p_comm, "backboardd");
++	if ((q || sweet_us(wall) >= 50000) &&
++	    __atomic_add_fetch(&emitted[which], 1u, __ATOMIC_RELAXED) <= 64) {
++		printf("SWEET OPEN %s pid=%d pv=%d tid=%llu q=%u err=%d us=%llu cpu=%llu run=%llu "
++		    "lookup=%llu vnop=%llu ulock=%llu uio=%llu n=%u/%u/%u/%u\n",
++		    p->p_comm, proc_getpid(p), proc_pidversion(p),
++		    (unsigned long long)v->owner, q, error,
++		    sweet_us(wall), sweet_us(cpu), sweet_us(run),
++		    sweet_us(v->elapsed[0]), sweet_us(v->elapsed[1]),
++		    sweet_us(v->elapsed[2]), sweet_us(v->elapsed[3]),
++		    v->count[0], v->count[1], v->count[2], v->count[3]);
++	}
++	__atomic_fetch_sub(&sweet_active, 1u, __ATOMIC_RELAXED);
++	__atomic_store_n(&v->owner, 0, __ATOMIC_RELEASE);
++}
++
+ /* 0208: boot-limited trace. No kprintf dependency or logging in vm_fault.
+  * Per-name/channel budgets, not per PID. PID, exec version and TID are
+  * recorded for correlation. No raw IPC payloads, pointers or thread tokens. */
+@@ -246,9 +340,13 @@
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	unsigned sweet_seq = sweet_ui_trace(0, (unsigned)code, 0);
++	struct sweet_wait *sweet_open = sweet_enter(proc, code);
+ #endif
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (sweet_open) {
++		sweet_leave(sweet_open, proc, sweet_seq, error);
++	}
+ 	/* Only synchronous returns have a RET. Never dereference proc after exec. */
+ 	if (sweet_seq) {
+ 		printf("SWEET UI RET q=%u tid=%llu err=%d f=%llu\n", sweet_seq,
+diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -2255,6 +2255,23 @@
+ 	}
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* Current thread only. Include the open runnable interval, which timer_grab
++ * alone omits. All three values are in mach absolute ticks. */
++void sweet_wait_clock(uint64_t *, uint64_t *, uint64_t *);
++void
++sweet_wait_clock(uint64_t *wall, uint64_t *cpu, uint64_t *run)
++{
++	boolean_t state = ml_set_interrupts_enabled(FALSE);
++	thread_t th = current_thread();
++	uint64_t now = mach_absolute_time();
++	*wall = now;
++	*run = timer_grab(&th->runnable_timer) + (now - th->runnable_timer.tstamp);
++	*cpu = recount_current_thread_time_mach();
++	ml_set_interrupts_enabled(state);
++}
++#endif
++
+ uint64_t
+ thread_get_runtime_self(void)
+ {
+diff --git a/bsd/vfs/vfs_vnops.c b/bsd/vfs/vfs_vnops.c
+--- a/bsd/vfs/vfs_vnops.c
++++ b/bsd/vfs/vfs_vnops.c
+@@ -565,7 +565,17 @@
+ 
+ 		/* Do a lookup, possibly going directly to filesystem for compound operation */
+ 		do {
+-			if ((error = namei(ndp))) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			extern uint64_t sweet_wait_mark(unsigned, uint64_t);
++			uint64_t sweet_lookup = sweet_wait_mark(0, 0);
++#endif
++			error = namei(ndp);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			if (sweet_lookup) {
++				(void)sweet_wait_mark(0, sweet_lookup);
++			}
++#endif
++			if (error) {
+ 				goto out;
+ 			}
+ 			vp = ndp->ni_vp;
+@@ -656,7 +666,16 @@
+ 			}
+ 		}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		extern uint64_t sweet_wait_mark(unsigned, uint64_t);
++		uint64_t sweet_vnop = sweet_wait_mark(1, 0);
++#endif
+ 		error = VNOP_OPEN(vp, fmode, ctx);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		if (sweet_vnop) {
++			(void)sweet_wait_mark(1, sweet_vnop);
++		}
++#endif
+ 		if (error) {
+ 			/*
+ 			 * Some file systems fail in vnop_open call with absense of both
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1515,7 +1515,16 @@
+ 		goto done;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	extern uint64_t sweet_wait_mark(unsigned, uint64_t);
++	uint64_t sweet_io = sweet_wait_mark(2, 0);
++#endif
+ 	lck_mtx_lock(&sweet_ufs_lock);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (sweet_io) {
++		sweet_io = sweet_wait_mark(2, sweet_io);
++	}
++#endif
+ 	for (uint32_t done = 0; done < count;) {
+ 		uint64_t pos = off + done;
+ 		uint64_t lba = pos / su.block_size;
+@@ -1543,6 +1552,11 @@
+ 		done += want;
+ 		buf_setresid(bp, count - done);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (sweet_io) {
++		(void)sweet_wait_mark(3, sweet_io);
++	}
++#endif
+ 	lck_mtx_unlock(&sweet_ufs_lock);
+ 	buf_unmap(bp);
+ 
