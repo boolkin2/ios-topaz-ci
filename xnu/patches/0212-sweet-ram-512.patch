@@ -1,0 +1,50 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -1489,8 +1489,8 @@
+ /* SWEET volatile root writes. Media permission remains su.writable.
+  * Reserve once, before the device becomes visible: no allocation or VM
+  * recursion under sweet_ufs_lock. Indices start at 1; zero means absent. */
+-#define SWEET_RAM_SLOTS 16384u
+-#define SWEET_RAM_BUCKETS 8192u
++#define SWEET_RAM_SLOTS 131072u
++#define SWEET_RAM_BUCKETS 65536u
+ #define SWEET_RAM_BLOCK 4096u
+ static vm_offset_t sweet_ram_data;
+ static uint32_t sweet_ram_used;
+@@ -1922,7 +1922,7 @@
+ 	UFS_MARK('U', '0', '9', '0', 1);
+ 	printf("SWEET UFS: \"%s\" LUN %u first %llu, %llu MiB, %s\n",
+ 	    want, su.lun, su.first_block, su.nblocks * su.block_size >> 20,
+-	    sweet_ram_data ? "RAM-RW 64 MiB, media read-only" :
++	    sweet_ram_data ? "RAM-RW 512 MiB, media read-only" :
+ 	    (su.writable ? "read-write" : "read-only"));
+ 	sweet_log_start(want);
+ 	return 0;
+@@ -2081,7 +2081,7 @@
+ 		h.seq = ++sweet_log_seq;
+ 		memset(bounce, 0, 4096);
+ 		memcpy(bounce, &h, sizeof(h));
+-		memcpy(bounce + sizeof(h), "AD100211", 8);
++		memcpy(bounce + sizeof(h), "AD100212", 8);
+ 		error = sweet_log_write(base, 1);
+ 		if (!error && total > sweet_log_flushed) {
+ 			sweet_log_flushed = total;
+@@ -2103,7 +2103,7 @@
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+ 
+ 	unsigned failures = 0;
+-	printf("SWEET LOG: 0211 console log at partition block 0x%llx (%u KiB)\n",
++	printf("SWEET LOG: 0212 console log at partition block 0x%llx (%u KiB)\n",
+ 	    base, (unsigned)((SWEET_LOG_BLOCKS * 4096u) >> 10));
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog",
+@@ -2124,7 +2124,7 @@
+ 			static bool reported;
+ 			if (!reported && sweet_log_flushed) {
+ 				reported = true;
+-				printf("SWEET LOG: 0211 first tail commit OK\n");
++				printf("SWEET LOG: 0212 first tail commit OK\n");
+ 			}
+ 		}
+ 	}
