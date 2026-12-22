@@ -1,0 +1,845 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -725,6 +725,19 @@
+ }
+ /* End log gate */
+ 
++/* AD10: adapt SWEET 0069's bounded poll, not Qualcomm DMA or doorbell semantics.
++ * 5000 ns idle latency is only 5 us. A 10 us delay can yield with slot 0 held. */
++static unsigned sweet_poll_us = 50;
++static inline bool
++sweet_fast_poll(uint64_t now, uint64_t edge)
++{
++	if (now < edge) {
++		__asm__ volatile("yield");
++		return true;
++	}
++	return false;
++}
++
+ static int
+ sweet_ufs_scsi_attempt(const uint8_t *cdb, unsigned int cdb_len, uint32_t len, bool write)
+ {
+@@ -796,13 +809,21 @@
+ 
+ 	uint64_t deadline;
+ 	nanoseconds_to_absolutetime(CMD_TIMEOUT_NS, &deadline);
+-	deadline += mach_absolute_time();
++	const uint64_t start = mach_absolute_time();
++	deadline += start;
++	uint64_t edge = 0;
++	if (su.ready && sweet_poll_us) {
++		nanoseconds_to_absolutetime((uint64_t)sweet_poll_us * NSEC_PER_USEC, &edge);
++		edge += start;
++	}
++	bool delayed = false;
+ 	while (!(is & (IS_UTP_COMPLETE | IS_UIC_ERROR | IS_FATAL_MASK))) {
+ 		is = sweet_ufs_rd(REG_IS);
+ 		if (is & (IS_UTP_COMPLETE | IS_UIC_ERROR | IS_FATAL_MASK)) {
+ 			break;
+ 		}
+-		if (mach_absolute_time() > deadline) {
++		const uint64_t now = mach_absolute_time();
++		if (now > deadline) {
+ 			uint32_t hcs_after = trace_tur ? sweet_ufs_rd(REG_HCS) : 0;
+ 			sweet_ufs_wr(REG_UTRLCLR, ~1u);
+ 			sweet_ufs_wr(REG_IS, sweet_ufs_rd(REG_IS));
+@@ -813,9 +834,13 @@
+ 			    cdb[0], sweet_ufs_rd(REG_HCS), is);
+ 			return ETIMEDOUT;
+ 		}
+-		sweet_ufs_delay_us(10);
++		if (!sweet_fast_poll(now, edge)) {
++			delayed = true;
++			sweet_ufs_delay_us(10);
++		}
+ 	}
+ 	uint32_t hcs_after = trace_tur ? sweet_ufs_rd(REG_HCS) : 0;
++	uint64_t elapsed = mach_absolute_time() - start;
+ 	bool snapshot_uic = trace_tur && (is & IS_UIC_ERROR) && !uic_snapshot_done;
+ 	uint32_t uic_error[6] = { 0 };
+ 	if (snapshot_uic) {
+@@ -829,6 +854,23 @@
+ 		uic_error[5] = sweet_ufs_rd(REG_UECDME);
+ 	}
+ 	sweet_ufs_wr(REG_IS, is);
++	if (su.ready && !write && len != 0) {
++		/* Single DMA slot; snapshot complete before any console output. */
++		static uint32_t samples, slow, deferred;
++		static uint64_t worst;
++		uint64_t ns;
++		absolutetime_to_nanoseconds(elapsed, &ns);
++		++samples;
++		deferred += delayed;
++		slow += ns >= 50000000ULL;
++		if (ns > worst) {
++			worst = ns;
++		}
++		if (samples == 256 || !(samples & 8191u)) {
++			printf("SWEET POLL: us=%u reads=%u delayed=%u slow50=%u maxus=%llu\n",
++			    sweet_poll_us, samples, deferred, slow, (unsigned long long)(worst / 1000));
++		}
++	}
+ 	if (trace_tur) {
+ 		sweet_ufs_tur_trace(hcs_before, is_before, is, hcs_after);
+ 	}
+@@ -1364,6 +1406,10 @@
+ 	PE_parse_boot_argn("ufs_cold", &cold, sizeof(cold));
+ 	PE_parse_boot_argn("ufs_mphy_vendor", &mphy_vendor, sizeof(mphy_vendor));
+ 	PE_parse_boot_argn("ufswrite", &writable, sizeof(writable));
++	PE_parse_boot_argn("sweetpoll", &sweet_poll_us, sizeof(sweet_poll_us));
++	if (sweet_poll_us > 100) {
++		sweet_poll_us = 50;
++	}
+ 	su.writable = writable != 0;
+ 	su.fresh = false;
+ 	if (fresh != 0 && fresh != 1) {
+@@ -2096,7 +2142,7 @@
+ 		h.seq = ++sweet_log_seq;
+ 		memset(bounce, 0, 4096);
+ 		memcpy(bounce, &h, sizeof(h));
+-		memcpy(bounce + sizeof(h), "AD100215", 8);
++		memcpy(bounce + sizeof(h), "AD100216", 8);
+ 		error = sweet_log_write(base, 1);
+ 		if (!error && total > sweet_log_flushed) {
+ 			sweet_log_flushed = total;
+@@ -2118,7 +2164,7 @@
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+ 
+ 	unsigned failures = 0;
+-	printf("SWEET LOG: 0215 console log at partition block 0x%llx (%u KiB)\n",
++	printf("SWEET LOG: 0216 console log at partition block 0x%llx (%u KiB)\n",
+ 	    base, (unsigned)((SWEET_LOG_BLOCKS * 4096u) >> 10));
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog",
+@@ -2139,7 +2185,7 @@
+ 			static bool reported;
+ 			if (!reported && sweet_log_flushed) {
+ 				reported = true;
+-				printf("SWEET LOG: 0215 first tail commit OK\n");
++				printf("SWEET LOG: 0216 first tail commit OK\n");
+ 			}
+ 		}
+ 	}
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -86,15 +86,17 @@
+ extern void sweet_wait_clock(uint64_t *, uint64_t *, uint64_t *);
+ struct sweet_wait {
+ 	uint64_t owner, wall, cpu, run, elapsed[22];
++	unsigned syscall, retries;
+ 	unsigned count[22];
+ };
+-static struct sweet_wait sweet_slots[4];
++static struct sweet_wait sweet_slots[8];
+ static unsigned sweet_active;
+ 
+ static struct sweet_wait *
+ sweet_enter(proc_t p, unsigned code)
+ {
+-	if ((code != SYS_openat && code != SYS_openat_nocancel) ||
++	if ((code != SYS_openat && code != SYS_openat_nocancel &&
++	    code != SYS_open && code != SYS_open_nocancel) ||
+ 	    (strcmp(p->p_comm, "SpringBoard") && strcmp(p->p_comm, "backboardd"))) {
+ 		return NULL;
+ 	}
+@@ -102,7 +104,7 @@
+ 	if (!tid) {
+ 		return NULL;
+ 	}
+-	for (unsigned i = 0; i < 4; ++i) {
++	for (unsigned i = 0; i < 8; ++i) {
+ 		uint64_t empty = 0;
+ 		struct sweet_wait *v = &sweet_slots[i];
+ 		if (__atomic_compare_exchange_n(&v->owner, &empty, tid, 0,
+@@ -111,6 +113,8 @@
+ 				v->elapsed[k] = 0;
+ 				v->count[k] = 0;
+ 			}
++			v->syscall = code;
++			v->retries = 0;
+ 			__atomic_fetch_add(&sweet_active, 1u, __ATOMIC_RELAXED);
+ 			sweet_wait_clock(&v->wall, &v->cpu, &v->run);
+ 			return v;
+@@ -123,13 +127,17 @@
+ uint64_t
+ sweet_wait_mark(unsigned kind, uint64_t start)
+ {
+-	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind >= 22) {
++	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind > 22) {
+ 		return 0;
+ 	}
+ 	uint64_t tid = thread_tid(current_thread());
+-	for (unsigned i = 0; i < 4; ++i) {
++	for (unsigned i = 0; i < 8; ++i) {
+ 		struct sweet_wait *v = &sweet_slots[i];
+ 		if (tid && __atomic_load_n(&v->owner, __ATOMIC_ACQUIRE) == tid) {
++			if (kind == 22) {
++				++v->retries;
++				return 0;
++			}
+ 			uint64_t now = mach_absolute_time();
+ 			if (start) {
+ 				v->elapsed[kind] += now - start;
+@@ -184,7 +192,7 @@
+ 		    v->count[7], v->count[8], v->count[9]);
+ 		printf("SWEET HFSWAIT %s pid=%d pv=%d tid=%llu q=%u us=%llu "
+ 		    "cache=%llu dirlock=%llu catlock=%llu catalog=%llu vnode=%llu cnode=%llu "
+-		    "n=%u/%u/%u/%u/%u/%u rd=%llu wr=%llu upgrade=%llu nr=%u nw=%u nu=%u relock=%llu catrw=%llu bitmap=%llu extents=%llu\n", p->p_comm, proc_getpid(p), proc_pidversion(p),
++		    "n=%u/%u/%u/%u/%u/%u rd=%llu wr=%llu upgrade=%llu nr=%u nw=%u nu=%u relock=%llu catrw=%llu bitmap=%llu extents=%llu sys=%u backoff=%u\n", p->p_comm, proc_getpid(p), proc_pidversion(p),
+ 		    (unsigned long long)v->owner, q, sweet_us(wall),
+ 		    sweet_us(v->elapsed[10]), sweet_us(v->elapsed[11] + v->elapsed[16]), sweet_us(v->elapsed[12]),
+ 		    sweet_us(v->elapsed[13]), sweet_us(v->elapsed[14]), sweet_us(v->elapsed[15]),
+@@ -193,7 +201,7 @@
+ 		    sweet_us(v->elapsed[16]), sweet_us(v->elapsed[11]), sweet_us(v->elapsed[17]),
+ 		    v->count[16], v->count[11], v->count[17],
+ 		    sweet_us(v->elapsed[18]), sweet_us(v->elapsed[19]),
+-		    sweet_us(v->elapsed[20]), sweet_us(v->elapsed[21]));
++		    sweet_us(v->elapsed[20]), sweet_us(v->elapsed[21]), v->syscall, v->retries);
+ 	}
+ 	__atomic_fetch_sub(&sweet_active, 1u, __ATOMIC_RELAXED);
+ 	__atomic_store_n(&v->owner, 0, __ATOMIC_RELEASE);
+diff --git a/bsd/sweet_hfs/core/hfs_vfsops.c b/bsd/sweet_hfs/core/hfs_vfsops.c
+--- a/bsd/sweet_hfs/core/hfs_vfsops.c
++++ b/bsd/sweet_hfs/core/hfs_vfsops.c
+@@ -2347,7 +2347,16 @@
+ }
+ 
+ 
++static uint64_t
++sweet_sync_us(void)
++{
++	struct timeval t;
++	microuptime(&t);
++	return (uint64_t)t.tv_sec * 1000000ULL + t.tv_usec;
++}
++
+ struct hfs_sync_cargs {
++	unsigned visited, flushed;
+ 	kauth_cred_t  cred;
+ 	struct proc	 *p;
+ 	int			  waitfor;
+@@ -2365,6 +2374,7 @@
+ 	int error;
+ 
+ 	args = (struct hfs_sync_cargs *)cargs;
++	++args->visited;
+ 
+ 	/* Most vnodes walked by sync are clean. Do not queue an exclusive
+ 	 * writer ahead of readers just to inspect them. Re-evaluate dirtiness
+@@ -2401,6 +2411,7 @@
+ 	}
+ 
+ 	if (sync) {
++		++args->flushed;
+ 		error = hfs_fsync(vp, args->waitfor, 0, args->p);
+ 
+ 		if (error)
+@@ -2467,7 +2478,11 @@
+ 	 * hung off of this mount point... the vnode will be
+ 	 * properly referenced and unreferenced around the callback
+ 	 */
++	args.visited = args.flushed = 0;
++	const uint64_t start = sweet_sync_us();
+ 	vnode_iterate(mp, 0, hfs_sync_callback, (void *)&args);
++	const uint64_t walked = sweet_sync_us();
++	uint64_t meta_wait = 0, meta_io = 0;
+ 
+ 	if (args.error)
+ 	        allerror = args.error;
+@@ -2488,8 +2503,27 @@
+ 			continue;
+ 
+ 		/* XXX use hfs_systemfile_lock instead ? */
+-		(void) hfs_lock(VTOC(btvp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
++		const uint64_t waiting = sweet_sync_us();
+ 		cp = VTOC(btvp);
++		/* Do not queue a Catalog writer just to discover clean metadata.
++		 * Bitmap and Extents keep their exclusive recursion semantics. */
++		if (i == 1) {
++			if (hfs_lock(cp, HFS_SHARED_LOCK, HFS_LOCK_DEFAULT)) {
++				continue;
++			}
++			if (!hfs_is_dirty(cp) && !vnode_hasdirtyblks(btvp)) {
++				meta_wait += sweet_sync_us() - waiting;
++				hfs_unlock(cp);
++				continue;
++			}
++			if (!hfs_lock_upgrade(cp) &&
++			    hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT)) {
++				continue;
++			}
++		} else if (hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT)) {
++			continue;
++		}
++		meta_wait += sweet_sync_us() - waiting;
+ 
+ 		if (!hfs_is_dirty(cp) && !vnode_hasdirtyblks(btvp)) {
+ 			hfs_unlock(VTOC(btvp));
+@@ -2500,14 +2534,17 @@
+ 			hfs_unlock(VTOC(btvp));
+ 			continue;
+ 		}
++		const uint64_t io_start = sweet_sync_us();
+ 		if ((error = hfs_fsync(btvp, waitfor, 0, p)))
+ 			allerror = error;
++		meta_io += sweet_sync_us() - io_start;
+ 
+ 		hfs_unlock(cp);
+ 		vnode_put(btvp);
+ 	};
+ 
+ 
++	const uint64_t metadata = sweet_sync_us();
+ #if QUOTA
+ 	hfs_qsync(mp);
+ #endif /* QUOTA */
+@@ -2534,6 +2571,16 @@
+ 	if (wake)
+ 		wakeup(&hfsmp->hfs_freeze_state);
+ 
++	const uint64_t end = sweet_sync_us();
++	static unsigned records;
++	if ((end - start >= 50000 || allerror) &&
++	    __atomic_fetch_add(&records, 1u, __ATOMIC_RELAXED) < 32) {
++		printf("SWEET HFSSYNC: mode=%d visited=%u fsync=%u walk=%llu meta=%llu lock=%llu io=%llu tail=%llu us=%llu err=%d\n",
++		    waitfor, args.visited, args.flushed, (unsigned long long)(walked - start),
++		    (unsigned long long)(metadata - walked), (unsigned long long)meta_wait,
++		    (unsigned long long)meta_io, (unsigned long long)(end - metadata),
++		    (unsigned long long)(end - start), allerror);
++	}
+ 	return (allerror);
+ }
+ 
+diff --git a/bsd/sweet_hfs/core/hfs_vfsutils.c b/bsd/sweet_hfs/core/hfs_vfsutils.c
+--- a/bsd/sweet_hfs/core/hfs_vfsutils.c
++++ b/bsd/sweet_hfs/core/hfs_vfsutils.c
+@@ -1318,6 +1318,12 @@
+ int
+ hfs_systemfile_lock(struct hfsmount *hfsmp, int flags, enum hfs_locktype locktype)
+ {
++	/* Only an ordinary lookup which has already dropped its directory can
++	 * discard a partially acquired lock set. Never expose the option bit. */
++	unsigned attempts = (flags == (SFL_CATALOG | SFL_SWEET_RESTART) &&
++	    locktype == HFS_SHARED_LOCK) ? 2 : 0;
++	flags &= ~SFL_SWEET_RESTART;
++sweet_retry:
+ 	/*
+ 	 * Locking order is Catalog file, Attributes file, Startup file, Bitmap file, Extents file
+ 	 */
+@@ -1411,7 +1417,28 @@
+ 	 */
+ 	if (flags & (SFL_BITMAP | SFL_EXTENTS)) {
+ 		if (hfsmp->hfs_allocation_cp) {
+-			SWEET_SFL_LOCK(20, hfsmp->hfs_allocation_cp, HFS_EXCLUSIVE_LOCK);
++			if (attempts && flags == (SFL_CATALOG | SFL_EXTENTS)) {
++				/* Avoid parking a reader on the bitmap with Catalog pinned.
++				 * A failed try owns no Bitmap. Do not retain it across
++				 * reacquisition of Catalog. Re-evaluate overflow each time. */
++				int err = hfs_lock(hfsmp->hfs_allocation_cp, HFS_EXCLUSIVE_LOCK,
++				    HFS_LOCK_TRY_EXCLUSIVE);
++				if (err) {
++					hfs_unlock(hfsmp->hfs_catalog_cp);
++					--attempts;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++					(void)sweet_wait_mark(22, 0);
++#endif
++					if (err == EBUSY) {
++						SWEET_SFL_LOCK(20, hfsmp->hfs_allocation_cp, HFS_EXCLUSIVE_LOCK);
++						hfs_unlock(hfsmp->hfs_allocation_cp);
++					}
++					flags = SFL_CATALOG;
++					goto sweet_retry;
++				}
++			} else {
++				SWEET_SFL_LOCK(20, hfsmp->hfs_allocation_cp, HFS_EXCLUSIVE_LOCK);
++			}
+ 			/* 
+ 			 * The bitmap lock is also grabbed when only extent lock 
+ 			 * was requested. Set the bitmap lock bit in the lock
+diff --git a/bsd/sweet_hfs/core/hfs_lookup.c b/bsd/sweet_hfs/core/hfs_lookup.c
+--- a/bsd/sweet_hfs/core/hfs_lookup.c
++++ b/bsd/sweet_hfs/core/hfs_lookup.c
+@@ -249,7 +249,8 @@
+ 			dcp = NULL;
+ 		}
+ 
+-		lockflags = SWEET_HFS_TIME(12, hfs_systemfile_lock(hfsmp, SFL_CATALOG, HFS_SHARED_LOCK));
++		lockflags = SWEET_HFS_TIME(12, hfs_systemfile_lock(hfsmp,
++		    SFL_CATALOG | (shared_parent ? SFL_SWEET_RESTART : 0), HFS_SHARED_LOCK));
+ 
+ 		retval = SWEET_HFS_TIME(13, cat_lookup(hfsmp, &cndesc, 0, force_casesensitive_lookup, &desc, &attr, &fork, NULL));
+ 		
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -1,7 +1,7 @@
+ /*
+- * Up to four AD10 A510 CPUs for sweet using XNU's legacy IOCPU interface.
++ * Up to eight AD10 CPUs for sweet using XNU's legacy IOCPU interface.
+  * The architected timer and SGI1 already enter through pe_fiq/sleh_irq.
+- * Secondaries are opt-in via ADT + cpus=2 or 4. System suspend remains unsupported.
++ * Secondaries are opt-in via ADT + cpus=2, 4 or 8. System suspend remains unsupported.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -40,9 +40,9 @@
+ SweetCPU::start(IOService *provider)
+ {
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+-	static SweetCPU *cores[4];
++	static SweetCPU *cores[8];
+ 	static unsigned present;
+-	if (topology->num_cpus < 1 || topology->num_cpus > 4 ||
++	if (topology->num_cpus < 1 || topology->num_cpus > 8 ||
+ 	    topology->boot_cpu != &topology->cpus[0]) {
+ 		panic("SWEET CPU: unexpected AD10 topology");
+ 	}
+@@ -66,7 +66,10 @@
+ 	if (!IOCPU::start(provider)) {
+ 		return false;
+ 	}
+-	cpuName = OSSymbol::withCStringNoCopy("Cortex-A510");
++	/* SWEET 0078: flat SMP, no AMP scheduling assumptions. AD10 DT,
++	 * not the Snapdragon 6+2 topology. */
++	const char *model = id < 4 ? "Cortex-A510" : (id < 7 ? "Cortex-A710" : "Cortex-X2");
++	cpuName = OSSymbol::withCStringNoCopy(model);
+ 	if (cpuName == NULL) {
+ 		return false;
+ 	}
+@@ -78,7 +81,7 @@
+ 	    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+ 		panic("SWEET CPU: duplicate nub %u", id);
+ 	}
+-	IOLog("SWEET CPU: nub=%u mpidr=0x%x\n", id, (unsigned)cpu->phys_id);
++	IOLog("SWEET CPU: nub=%u mpidr=0x%x type=%s\n", id, (unsigned)cpu->phys_id, model);
+ 	if (__atomic_or_fetch(&present, 1u << id, __ATOMIC_ACQ_REL) !=
+ 	    ((1u << topology->num_cpus) - 1u)) {
+ 		return true;
+@@ -101,13 +104,7 @@
+ SweetCPU::startCore(const ml_topology_cpu_t *cpu)
+ {
+ 	ml_processor_info_t info = {};
+-	/*
+-	 * XNU spins in ml_delay_should_spin() only when cpu_idle_latency is
+-	 * non-zero, and it derives that from powergate_latency.  Left at zero,
+-	 * every 10 us UFS poll and every 50 us USB wait became a thread block,
+-	 * i.e. tens of context switches per 4 KiB command - and the panic-time
+-	 * log flush could never complete with interrupts disabled.
+-	 */
++	/* Nanoseconds. Keep generic delay policy; only UFS gets a short poll. */
+ 	info.powergate_latency = 5000;
+ 	info.cpu_id = reinterpret_cast<cpu_id_t>(this);
+ 	info.phys_id = cpu->phys_id;
+@@ -201,7 +198,7 @@
+ {
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+ 	const unsigned id = getCPUNumber();
+-	if (id == 0 || id >= 4 || id >= topology->num_cpus ||
++	if (id == 0 || id >= 8 || id >= topology->num_cpus ||
+ 	    topology->cpus[id].phys_id != (id << 8) || !start_paddr || (start_paddr & 3)) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -900,8 +900,8 @@
+ void
+ sweet_verify_secondary(processor_t processor, unsigned id)
+ {
+-	static unsigned receipts[4];
+-	if (id == 0 || id >= 4 || processor->cpu_id != id) {
++	static unsigned receipts[8];
++	if (id == 0 || id >= 8 || processor->cpu_id != id) {
+ 		panic("SWEET CPU: invalid secondary %u", id);
+ 	}
+ 	unsigned *ack = &receipts[id];
+diff --git a/bsd/sweet_hfs/core/hfs_cnode.c b/bsd/sweet_hfs/core/hfs_cnode.c
+--- a/bsd/sweet_hfs/core/hfs_cnode.c
++++ b/bsd/sweet_hfs/core/hfs_cnode.c
+@@ -2019,6 +2019,25 @@
+  * Lock a cnode.
+  * N.B. If you add any failure cases, *make* sure hfs_lock_always works
+  */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++static uint64_t
++sweet_cnode_us(void)
++{
++	struct timeval t;
++	microuptime(&t);
++	return (uint64_t)t.tv_sec * 1000000ULL + t.tv_usec;
++}
++
++static void
++sweet_cnode_acquired(struct cnode *cp)
++{
++	if (cp->c_fileid == kHFSAllocationFileID || cp->c_fileid == kHFSCatalogFileID ||
++	    cp->c_fileid == kHFSExtentsFileID) {
++		cp->c_sweet_held_us = sweet_cnode_us();
++	}
++}
++#endif
++
+ int
+ hfs_lock(struct cnode *cp, enum hfs_locktype locktype, enum hfs_lockflags flags)
+ {
+@@ -2041,7 +2060,16 @@
+ 		lck_rw_lock_shared(&cp->c_rwlock);
+ 		cp->c_lockowner = HFS_SHARED_OWNER;
+ 	} else { /* HFS_EXCLUSIVE_LOCK */
+-		lck_rw_lock_exclusive(&cp->c_rwlock);
++		if (flags & HFS_LOCK_TRY_EXCLUSIVE) {
++			if (!lck_rw_try_lock(&cp->c_rwlock, LCK_RW_TYPE_EXCLUSIVE)) {
++				return EBUSY;
++			}
++		} else {
++			lck_rw_lock_exclusive(&cp->c_rwlock);
++		}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_cnode_acquired(cp);
++#endif
+ 		cp->c_lockowner = thread;
+ 
+ 		/* Only the extents and bitmap files support lock recursion. */
+@@ -2105,6 +2133,9 @@
+ {
+ 	if (lck_rw_lock_shared_to_exclusive(&cp->c_rwlock)) {
+ 		cp->c_lockowner = current_thread();
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_cnode_acquired(cp);
++#endif
+ 		return true;
+ 	} else
+ 		return false;
+@@ -2280,8 +2311,26 @@
+ 	        rvp = cp->c_rsrc_vp;
+ 		}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	    const uint32_t fileid = cp->c_fileid;
++	    uint64_t held = 0;
++	    if ((fileid == kHFSAllocationFileID || fileid == kHFSCatalogFileID ||
++	        fileid == kHFSExtentsFileID) && cp->c_sweet_held_us) {
++		    held = sweet_cnode_us() - cp->c_sweet_held_us;
++		    cp->c_sweet_held_us = 0;
++	    }
++#endif
+ 	    cp->c_lockowner = NULL;
+ 	    lck_rw_unlock_exclusive(&cp->c_rwlock);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	    static unsigned reports;
++	    if (held >= 50000 && __atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 48) {
++		    printf("SWEET HOLD: %s owner_pid=%d us=%llu\n",
++		        fileid == kHFSAllocationFileID ? "bitmap" :
++		        (fileid == kHFSCatalogFileID ? "catalog" : "extents"),
++		        proc_selfpid(), (unsigned long long)held);
++	    }
++#endif
+ 	} else {
+ 	    lck_rw_unlock_shared(&cp->c_rwlock);
+ 	}
+diff --git a/bsd/sweet_hfs/core/hfs_cnode.h b/bsd/sweet_hfs/core/hfs_cnode.h
+--- a/bsd/sweet_hfs/core/hfs_cnode.h
++++ b/bsd/sweet_hfs/core/hfs_cnode.h
+@@ -200,6 +200,9 @@
+ #if CONFIG_PROTECT
+ 	struct cprotect *c_cpentry;	/* content protection data */
+ #endif
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	uint64_t c_sweet_held_us; /* Only accessed with exclusive metadata ownership. */
++#endif
+ };
+ typedef struct cnode cnode_t;
+ 
+@@ -580,6 +583,7 @@
+ 
+ /* Option flags for cnode and truncate lock functions */
+ enum hfs_lockflags {
++	HFS_LOCK_TRY_EXCLUSIVE     = 0x4,    /* Never sleep on a contested metadata writer. */
+ 	HFS_LOCK_DEFAULT           = 0x0,    /* Default flag, no options provided */
+ 	HFS_LOCK_ALLOW_NOEXISTS    = 0x1,    /* Allow locking of all cnodes, including cnode marked deleted with no catalog entry */
+ 	HFS_LOCK_SKIP_IF_EXCLUSIVE = 0x2,    /* Skip locking if the current thread already holds the lock exclusive */
+@@ -605,6 +609,8 @@
+ void hfs_unlock_truncate(struct cnode *, enum hfs_lockflags);
+ int hfs_try_trunclock(struct cnode *, enum hfs_locktype, enum hfs_lockflags);
+ 
++/* Input-only: parent was dropped, no catalog snapshot has been consumed. */
++#define SFL_SWEET_RESTART 0x0040
+ extern int  hfs_systemfile_lock(struct hfsmount *, int, enum hfs_locktype);
+ extern void hfs_systemfile_unlock(struct hfsmount *, int);
+ 
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -3247,8 +3247,8 @@
+  * An in-kernel sync for power management to call.
+  * This function always returns within sync_timeout seconds.
+  */
+-__private_extern__ int
+-sync_internal(void)
++static int
++sync_internal_impl(int periodic)
+ {
+ 	thread_t thd = NULL;
+ 	int error;
+@@ -3256,6 +3256,12 @@
+ 	struct timespec ts = {.tv_sec = sync_timeout_seconds, .tv_nsec = 0};
+ 
+ 	lck_mtx_lock(&sync_mtx_lck);
++	/* Only the optional periodic RAM overlay tick can coalesce. A PM or
++	 * explicit sync still requests another pass and waits as before. */
++	if (periodic && (sync_thread_state & SYNC_THREAD_RUNNING)) {
++		lck_mtx_unlock(&sync_mtx_lck);
++		return EBUSY;
++	}
+ 	sync_thread_state |= SYNC_THREAD_RUN;
+ 	if (!(sync_thread_state & SYNC_THREAD_RUNNING)) {
+ 		int kr;
+@@ -3266,7 +3272,7 @@
+ 			sync_thread_state &= ~SYNC_THREAD_RUNNING;
+ 			lck_mtx_unlock(&sync_mtx_lck);
+ 			printf("sync_thread failed\n");
+-			return 0;
++			return periodic ? EAGAIN : 0;
+ 		}
+ 		thread_created = TRUE;
+ 	}
+@@ -3278,7 +3284,7 @@
+ 
+ 		microtime(&now);
+ 		if (now.tv_sec - sync_timeout_last_print.tv_sec > 120) {
+-			printf("sync timed out: %d sec\n", sync_timeout_seconds);
++			printf("sync timed out: %d sec err=%d periodic=%d\n", sync_timeout_seconds, error, periodic);
+ 			sync_timeout_last_print.tv_sec = now.tv_sec;
+ 		}
+ 	}
+@@ -3287,8 +3293,23 @@
+ 		thread_deallocate(thd);
+ 	}
+ 
+-	return 0;
+-} /* end of sync_internal call */
++	return periodic ? error : 0;
++}
++
++__private_extern__ int
++sync_internal(void)
++{
++	return sync_internal_impl(0);
++}
++
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++int sweet_sync_periodic(void);
++int
++sweet_sync_periodic(void)
++{
++	return sync_internal_impl(1);
++}
++#endif
+ 
+ /*
+  * Change filesystem quotas.
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -274,6 +274,8 @@
+ extern void sweet_usb_log_tick(void);
+ extern volatile int sweet_fb_ui_active;
+ extern int sync_internal(void);
++extern int sweet_sync_periodic(void);
++extern int sweet_root_is_volatile(void);
+ static void
+ sweet_wdt_feed_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+@@ -407,10 +409,28 @@
+ sweet_sync_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+ 	uint64_t deadline;
++	unsigned delay_s = 30, misses = 0, events = 0;
+ 	for (;;) {
+-		clock_interval_to_deadline(30, NSEC_PER_SEC, &deadline);
++		clock_interval_to_deadline(delay_s, NSEC_PER_SEC, &deadline);
+ 		clock_delay_until(deadline);
+-		sync_internal();
++		if (!sweet_root_is_volatile()) {
++			sync_internal();
++			delay_s = 30;
++			continue;
++		}
++		/* No durability gain from piling up periodic passes on the
++		 * volatile root. Keep the 5s waiter and normal power-management
++		 * entry points. The Darwin log has its own independent flusher. */
++		uint64_t start = mach_absolute_time();
++		int rc = sweet_sync_periodic();
++		uint64_t ns;
++		absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
++		misses = rc ? MIN(misses + 1u, 3u) : 0;
++		delay_s = 30u << misses;
++		if (events++ < 24) {
++			printf("SWEET SYNC: periodic rc=%d wait_us=%llu next_s=%u\n",
++			    rc, (unsigned long long)(ns / 1000), delay_s);
++		}
+ 	}
+ }
+ static void
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -48,6 +48,18 @@
+     "     'IOProbeScore'    = 10000:32;"
+     "   },"
+     "   {"
++    "     'IOClass'         = SweetCPU;"
++    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IONameMatch'     = 'arm,cortex-a710';"
++    "     'IOProbeScore'    = 10000:32;"
++    "   },"
++    "   {"
++    "     'IOClass'         = SweetCPU;"
++    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IONameMatch'     = 'arm,cortex-x2';"
++    "     'IOProbeScore'    = 10000:32;"
++    "   },"
++    "   {"
+     "     'IOClass'         = AppleKeyStore;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = AppleKeyStore;"
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -46,6 +46,8 @@
+ #include <IOKit/system.h>
+ #include <pexpert/pexpert.h>
+ #include <kern/clock.h>
++#include <kern/thread.h>
++#include <IOKit/IORegistryEntry.h>
+ #include <machine/machine_routines.h>
+ #include <sys/proc.h>
+ 
+@@ -104,12 +106,44 @@
+ 	uint32_t      fSwapID;
+ 	bool          fConsolePaused;
+ 
+-	void publishModes(void);
++	bool publishModes(void);
+ 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	void addClient(IOMobileFramebufferUserClient *client);
+ 	void removeClient(IOMobileFramebufferUserClient *client);
+ 	void swap(const uint8_t *rec);
+ };
++
++/* Topaz 0138: optional match target for QuartzCore enumeration only.
++ * Never report a GPU plugin, driver, command queue or Metal capability. */
++class IOAcceleratorES : public IOService {
++	OSDeclareDefaultStructors(IOAcceleratorES);
++};
++OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
++
++/* Topaz 0127 adapted to slow AD10 boot: bounded snapshots, not the
++ * display timer, and never inspect user processes or dump properties. */
++static uint32_t sweet_busy_secs;
++static void
++sweet_busy_sample(__unused void *arg, __unused wait_result_t result)
++{
++	for (unsigned round = 1; round <= 12; ++round) {
++		IOSleep(sweet_busy_secs * 1000u);
++		IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
++		if (!it) {
++			continue;
++		}
++		unsigned busy = 0;
++		while (IORegistryEntry *entry = it->getNextObject()) {
++			IOService *service = OSDynamicCast(IOService, entry);
++			if (service && service->getBusyState() != 0 && ++busy <= 5) {
++				IOLog("SWEET BUSY: round=%u class=%.48s\n", round, service->getMetaClass()->getClassName());
++			}
++		}
++		it->release();
++		IOLog("SWEET BUSY: round=%u count=%u\n", round, busy);
++	}
++	thread_terminate(current_thread());
++}
+ 
+ OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
+ 
+@@ -203,9 +237,10 @@
+ 	}
+ }
+ 
+-void
++bool
+ AppleCLCD::publishModes(void)
+ {
++	bool ready = false;
+ 	OSDictionary *timing = OSDictionary::withCapacity(8);
+ 	OSDictionary *horizontal = OSDictionary::withCapacity(4);
+ 	OSDictionary *vertical = OSDictionary::withCapacity(4);
+@@ -242,6 +277,9 @@
+ 		timings->setObject(timing);
+ 		const bool t = setProperty("TimingElements", timings);
+ 		const bool c = setProperty("ColorElements", colors);
++		ready = t && c && timings->getCount() == 1 && colors->getCount() == 1 &&
++		    timing->getObject("ID") && color->getObject("ID") &&
++		    horizontal->getObject("Active") && vertical->getObject("Active");
+ 		IOLog("SWEET FB: modes %ux%u 60Hz timing=%u color=%u\n", fWidth, fHeight, t, c);
+ 	}
+ 	OSSafeReleaseNULL(timings);
+@@ -250,6 +288,7 @@
+ 	OSSafeReleaseNULL(horizontal);
+ 	OSSafeReleaseNULL(vertical);
+ 	OSSafeReleaseNULL(color);
++	return ready;
+ }
+ 
+ bool
+@@ -290,18 +329,45 @@
+ 		IOLog("SWEET FB: no vsync timer\n");
+ 		return false;
+ 	}
+-	fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
+-
+-	publishModes();
++	const IOReturn timerStatus = fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
++	const bool modesReady = publishModes();
+ 	/* Independent FDR experiment. sweetnormal=0 omits the property. */
+ 	int normal = 1;
+ 	PE_parse_boot_argn("sweetnormal", &normal, sizeof(normal));
+ 	const bool published = normal != 0 && setProperty("NormalModeEnable", kOSBooleanTrue);
+ 	IOLog("SWEET FB: NormalModeEnable requested=%d published=%u\n", normal, published);
+ 
++	/* FDR reads Active independently of Enable. Report the boot mode, not
++	 * a successful present. sweetactive=0 reproduces the omitted key. */
++	int expose = 1;
++	PE_parse_boot_argn("sweetactive", &expose, sizeof(expose));
++	const bool active = modesReady && timerStatus == kIOReturnSuccess;
++	const bool stored = published && expose == 1 &&
++	    setProperty("NormalModeActive", active ? kOSBooleanTrue : kOSBooleanFalse);
++	IOLog("SWEET FB: NormalModeActive=%u published=%u timer=0x%x\n", active, stored, timerStatus);
+ 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+ 	setProperty("external", false);
+ 	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
++	uint32_t matchOnly = 0;
++	PE_parse_boot_argn("sweetaccel", &matchOnly, sizeof(matchOnly));
++	if (matchOnly == 1) {
++		IOAcceleratorES *compat = OSTypeAlloc(IOAcceleratorES);
++		if (compat && compat->init()) {
++			compat->setName("sgx");
++			if (compat->attach(this)) {
++				compat->registerService();
++				IOLog("SWEET FB: IOAcceleratorES match only, no GPU plugin\n");
++			}
++		}
++		OSSafeReleaseNULL(compat);
++	}
++	if (PE_parse_boot_argn("sweetbusy", &sweet_busy_secs, sizeof(sweet_busy_secs)) &&
++	    sweet_busy_secs >= 30 && sweet_busy_secs <= 300) {
++		thread_t sampler;
++		if (kernel_thread_start(sweet_busy_sample, NULL, &sampler) == KERN_SUCCESS) {
++			thread_deallocate(sampler);
++		}
++	}
+ 	registerService();
+ 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id);
