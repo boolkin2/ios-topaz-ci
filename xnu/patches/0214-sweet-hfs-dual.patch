@@ -1,0 +1,448 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -2087,7 +2087,7 @@
+ 		h.seq = ++sweet_log_seq;
+ 		memset(bounce, 0, 4096);
+ 		memcpy(bounce, &h, sizeof(h));
+-		memcpy(bounce + sizeof(h), "AD100213", 8);
++		memcpy(bounce + sizeof(h), "AD100214", 8);
+ 		error = sweet_log_write(base, 1);
+ 		if (!error && total > sweet_log_flushed) {
+ 			sweet_log_flushed = total;
+@@ -2109,7 +2109,7 @@
+ 	uint64_t base = su.first_block + su.nblocks - SWEET_LOG_BLOCKS;
+ 
+ 	unsigned failures = 0;
+-	printf("SWEET LOG: 0213 console log at partition block 0x%llx (%u KiB)\n",
++	printf("SWEET LOG: 0214 console log at partition block 0x%llx (%u KiB)\n",
+ 	    base, (unsigned)((SWEET_LOG_BLOCKS * 4096u) >> 10));
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog",
+@@ -2130,7 +2130,7 @@
+ 			static bool reported;
+ 			if (!reported && sweet_log_flushed) {
+ 				reported = true;
+-				printf("SWEET LOG: 0213 first tail commit OK\n");
++				printf("SWEET LOG: 0214 first tail commit OK\n");
+ 			}
+ 		}
+ 	}
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -85,8 +85,8 @@
+  * A zero UFS count does not exclude I/O on another thread. */
+ extern void sweet_wait_clock(uint64_t *, uint64_t *, uint64_t *);
+ struct sweet_wait {
+-	uint64_t owner, wall, cpu, run, elapsed[16];
+-	unsigned count[16];
++	uint64_t owner, wall, cpu, run, elapsed[18];
++	unsigned count[18];
+ };
+ static struct sweet_wait sweet_slots[4];
+ static unsigned sweet_active;
+@@ -107,7 +107,7 @@
+ 		struct sweet_wait *v = &sweet_slots[i];
+ 		if (__atomic_compare_exchange_n(&v->owner, &empty, tid, 0,
+ 		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+-			for (unsigned k = 0; k < 16; ++k) {
++			for (unsigned k = 0; k < 18; ++k) {
+ 				v->elapsed[k] = 0;
+ 				v->count[k] = 0;
+ 			}
+@@ -123,7 +123,7 @@
+ uint64_t
+ sweet_wait_mark(unsigned kind, uint64_t start)
+ {
+-	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind >= 16) {
++	if (!__atomic_load_n(&sweet_active, __ATOMIC_RELAXED) || kind >= 18) {
+ 		return 0;
+ 	}
+ 	uint64_t tid = thread_tid(current_thread());
+@@ -184,12 +184,14 @@
+ 		    v->count[7], v->count[8], v->count[9]);
+ 		printf("SWEET HFSWAIT %s pid=%d pv=%d tid=%llu q=%u us=%llu "
+ 		    "cache=%llu dirlock=%llu catlock=%llu catalog=%llu vnode=%llu cnode=%llu "
+-		    "n=%u/%u/%u/%u/%u/%u\n", p->p_comm, proc_getpid(p), proc_pidversion(p),
++		    "n=%u/%u/%u/%u/%u/%u rd=%llu wr=%llu upgrade=%llu nr=%u nw=%u nu=%u\n", p->p_comm, proc_getpid(p), proc_pidversion(p),
+ 		    (unsigned long long)v->owner, q, sweet_us(wall),
+-		    sweet_us(v->elapsed[10]), sweet_us(v->elapsed[11]), sweet_us(v->elapsed[12]),
++		    sweet_us(v->elapsed[10]), sweet_us(v->elapsed[11] + v->elapsed[16]), sweet_us(v->elapsed[12]),
+ 		    sweet_us(v->elapsed[13]), sweet_us(v->elapsed[14]), sweet_us(v->elapsed[15]),
+-		    v->count[10], v->count[11], v->count[12], v->count[13],
+-		    v->count[14], v->count[15]);
++		    v->count[10], v->count[11] + v->count[16], v->count[12], v->count[13],
++		    v->count[14], v->count[15],
++		    sweet_us(v->elapsed[16]), sweet_us(v->elapsed[11]), sweet_us(v->elapsed[17]),
++		    v->count[16], v->count[11], v->count[17]);
+ 	}
+ 	__atomic_fetch_sub(&sweet_active, 1u, __ATOMIC_RELAXED);
+ 	__atomic_store_n(&v->owner, 0, __ATOMIC_RELEASE);
+@@ -363,10 +365,19 @@
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	unsigned sweet_seq = sweet_ui_trace(0, (unsigned)code, 0);
++	/* Snapshot the name before dispatch. No path strings or arguments. */
++	int sweet_fdr = !strcmp(proc->p_comm, "IOMFB_FDR_Loader");
+ 	struct sweet_wait *sweet_open = sweet_enter(proc, code);
+ #endif
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (sweet_fdr && error > 0) {
++		static unsigned failed;
++		if (__atomic_fetch_add(&failed, 1u, __ATOMIC_RELAXED) < 48u) {
++			printf("SWEET FDR syscall pid=%d tid=%llu sys=%u errno=%d\n",
++			    pid, (unsigned long long)thread_tid(current_thread()), (unsigned)code, error);
++		}
++	}
+ 	if (sweet_open) {
+ 		sweet_leave(sweet_open, proc, sweet_seq, error);
+ 	}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2169,6 +2169,23 @@
+ again:
+ 	error = namei(ndp);
+ 	if (error) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		/* Separate a missing binary from a failure inside xpcproxy. */
++		if (itercount == 0 && excpath != NULL) {
++			const char *leaf = excpath;
++			for (const char *q = excpath; *q; ++q) {
++				if (*q == '/') {
++					leaf = q + 1;
++				}
++			}
++			if (!strcmp(leaf, "nanoregistryd") || !strcmp(leaf, "IOMFB_FDR_Loader")) {
++				static unsigned misses;
++				if (__atomic_fetch_add(&misses, 1u, __ATOMIC_RELAXED) < 12u) {
++					printf("SWEET EXECMISS %s pid=%d errno=%d\n", leaf, proc_getpid(p), error);
++				}
++			}
++		}
++#endif
+ 		if (error == ERESTART) {
+ 			error = EINTR;
+ 		}
+@@ -3250,6 +3267,13 @@
+ 	proc_legacy_footprint_entitled(p, task);
+ 	proc_ios13extended_footprint_entitled(p, task);
+ 	proc_increased_memory_limit_entitled(p, task);
++#if defined(ARM64_BOARD_CONFIG_SWEET) && CONFIG_MEMORYSTATUS
++	/* At spawn the name may still be xpcproxy. Check again at real exec. */
++	extern void sweet_apply_daemon_budget(proc_t);
++	if (proc_task(p) == task) {
++		sweet_apply_daemon_budget(p);
++	}
++#endif
+ }
+ #endif /* __arm64__ */
+ 
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -2328,6 +2328,47 @@
+ 	return IOTaskHasEntitlement(task, kInternalJetsamRangeEntitlement);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* Small, bounded floors only for daemons observed killed by a per-task
++ * limit. Leave default (-1), unlimited (0), larger limits and fatal flags intact. */
++static int32_t
++sweet_budget(const char *name, int32_t limit)
++{
++	if (limit > 0 && limit < 12 &&
++	    (!strcmp(name, "driverkitd") || !strcmp(name, "tccd"))) {
++		return 12;
++	}
++	return limit;
++}
++
++void sweet_apply_daemon_budget(proc_t);
++void
++sweet_apply_daemon_budget(proc_t p)
++{
++	if (strcmp(p->p_name, "driverkitd") && strcmp(p->p_name, "tccd")) {
++		return;
++	}
++	proc_list_lock();
++	int32_t active = p->p_memstat_memlimit_active;
++	int32_t inactive = p->p_memstat_memlimit_inactive;
++	memorystatus_memlimit_properties_t props = {
++		.memlimit_active = sweet_budget(p->p_name, active),
++		.memlimit_inactive = sweet_budget(p->p_name, inactive),
++		.memlimit_active_attr = (p->p_memstat_state & P_MEMSTAT_MEMLIMIT_ACTIVE_FATAL) ?
++		    MEMORYSTATUS_MEMLIMIT_ATTR_FATAL : 0,
++		.memlimit_inactive_attr = (p->p_memstat_state & P_MEMSTAT_MEMLIMIT_INACTIVE_FATAL) ?
++		    MEMORYSTATUS_MEMLIMIT_ATTR_FATAL : 0
++	};
++	int result = 0;
++	if (active != props.memlimit_active || inactive != props.memlimit_inactive) {
++		result = memorystatus_set_memlimit_properties_internal(p, &props);
++	}
++	proc_list_unlock();
++	printf("SWEET BUDGET %s pid=%d active=%d->%d inactive=%d->%d rc=%d\n",
++	    p->p_name, proc_getpid(p), active, props.memlimit_active, inactive, props.memlimit_inactive, result);
++}
++#endif
++
+ /*
+  *
+  * Description: Update the jetsam priority and memory limit attributes for a given process.
+@@ -2371,6 +2412,12 @@
+ 	 * topaz: the window server with Mesa (GPU OpenGL ES) needs more than the
+ 	 * iPhone X's limit for backboardd; over it, jetsam kills it in a loop.
+ 	 */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (update_memlimit) {
++		memlimit_active = sweet_budget(p->p_name, memlimit_active);
++		memlimit_inactive = sweet_budget(p->p_name, memlimit_inactive);
++	}
++#endif
+ 	if (update_memlimit && strcmp(p->p_name, "backboardd") == 0) {
+ 		memlimit_active = memlimit_inactive = -1;
+ 		memlimit_active_is_fatal = memlimit_inactive_is_fatal = FALSE;
+@@ -7707,6 +7754,10 @@
+ memorystatus_set_memlimit_properties_internal(proc_t p, memorystatus_memlimit_properties_t *p_entry)
+ {
+ #if defined(ARM64_BOARD_CONFIG_SWEET) || defined(SWEET)
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	p_entry->memlimit_active = sweet_budget(p->p_name, p_entry->memlimit_active);
++	p_entry->memlimit_inactive = sweet_budget(p->p_name, p_entry->memlimit_inactive);
++#endif
+ 	if (strcmp(p->p_name, "backboardd") == 0) {     /* topaz: see memorystatus_update() */
+ 		p_entry->memlimit_active = p_entry->memlimit_inactive = -1;
+ 		p_entry->memlimit_active_attr = p_entry->memlimit_inactive_attr = 0;
+diff --git a/bsd/sweet_hfs/core/hfs_lookup.c b/bsd/sweet_hfs/core/hfs_lookup.c
+--- a/bsd/sweet_hfs/core/hfs_lookup.c
++++ b/bsd/sweet_hfs/core/hfs_lookup.c
+@@ -180,6 +180,9 @@
+ 	int lockflags;
+ 	int newvnode_flags;
+ 
++	/* 0214: read-only path components need no parent writes on hits. */
++	int force_writer = 0;
++	int shared_parent = 0;
+   retry:
+ 	newvnode_flags = 0;
+ 	dcp = NULL;
+@@ -203,7 +206,9 @@
+ 		cnp->cn_flags &= ~MAKEENTRY;
+ 		goto found;	/* We always know who we are */
+ 	} else {
+-		if (SWEET_HFS_TIME(11, hfs_lock(VTOC(dvp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT)) != 0) {
++		shared_parent = (nameiop == LOOKUP && !force_writer);
++		if (SWEET_HFS_TIME(shared_parent ? 16 : 11, hfs_lock(VTOC(dvp),
++		    shared_parent ? HFS_SHARED_LOCK : HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT)) != 0) {
+ 			retval = ENOENT;  /* The parent no longer exists ? */
+ 			goto exit;
+ 		}
+@@ -241,7 +246,10 @@
+ 		hfs_systemfile_unlock(hfsmp, lockflags);
+ 
+ 		if (retval == 0) {
+-			dcp->c_childhint = desc.cd_hint;
++			/* c_childhint is advisory; never store through a reader lock. */
++			if (!shared_parent) {
++				dcp->c_childhint = desc.cd_hint;
++			}
+ 			/*
+ 			 * Note: We must drop the parent lock here before calling
+ 			 * hfs_getnewvnode (which takes the child lock).
+@@ -299,6 +307,16 @@
+ 		 */
+ 		if ((cnp->cn_flags & MAKEENTRY) &&
+ 			(nameiop != CREATE)) {
++			/* A failed upgrade drops the shared lock. Re-lookup under
++			 * exclusive ownership; a concurrent create must win over
++			 * this stale negative result. Do not unlock a dropped lock. */
++			if (shared_parent && !SWEET_HFS_TIME(17, hfs_lock_upgrade(dcp))) {
++				dcp = NULL;
++				cat_releasedesc(&desc);
++				force_writer = 1;
++				retval = 0;
++				goto retry;
++			}
+ 			cache_enter(dvp, NULL, cnp);
+ 			dcp->c_flag |= C_NEG_ENTRIES;
+ 		}
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1887,6 +1887,16 @@
+ 	if (p == current_proc()) {
+ 		extern void sweet_abc_c(proc_t, int);
+ 		sweet_abc_c(p, WTERMSIG(rv));
++		if (!strcmp(p->p_comm, "IOMFB_FDR_Loader") || !strcmp(p->p_comm, "driverkitd") ||
++		    !strcmp(p->p_comm, "tccd") || !strcmp(p->p_comm, "backboardd") ||
++		    !strcmp(p->p_comm, "SpringBoard")) {
++			printf("SWEET END %s pid=%d pv=%d exit=%d signal=%d footprintKiB=%llu peakKiB=%llu limitMiB=%d\n",
++			    p->p_comm, proc_getpid(p), proc_pidversion(p),
++			    WIFEXITED(rv) ? WEXITSTATUS(rv) : -1, WTERMSIG(rv),
++			    (unsigned long long)(get_task_phys_footprint(proc_task(p)) >> 10),
++			    (unsigned long long)(get_task_phys_footprint_lifetime_max(proc_task(p)) >> 10),
++			    (int)p->p_memstat_memlimit);
++		}
+ 	}
+ #endif
+ 
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -720,7 +720,7 @@
+ static uint32_t fbcon_width, fbcon_height, fbcon_stride;
+ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
+ 
+-#define SWEET_CON_RING_SIZE     131072U
++#define SWEET_CON_RING_SIZE     524288U
+ const uint32_t sweet_con_ring_size = SWEET_CON_RING_SIZE;
+ char sweet_con_ring[SWEET_CON_RING_SIZE] __attribute__((aligned(64)));
+ volatile uint32_t sweet_con_head;
+@@ -766,8 +766,14 @@
+ fbcon_transmit_data(uint8_t c)
+ {
+ 	if (c >= 0x20u || c == '\n') {
+-		sweet_con_ring[sweet_con_head & (SWEET_CON_RING_SIZE - 1u)] = (char)c;
+-		sweet_con_head++;
++		/* Non-blocking even on recursive console output. */
++		static unsigned publishing;
++		if (!__atomic_exchange_n(&publishing, 1u, __ATOMIC_ACQUIRE)) {
++			uint32_t pos = __atomic_load_n(&sweet_con_head, __ATOMIC_RELAXED);
++			sweet_con_ring[pos & (SWEET_CON_RING_SIZE - 1u)] = (char)c;
++			__atomic_store_n(&sweet_con_head, pos + 1u, __ATOMIC_RELEASE);
++			__atomic_store_n(&publishing, 0u, __ATOMIC_RELEASE);
++		}
+ 	}
+ 	if (c == '\r') {
+ 		fbcon_col = 0;
+diff --git a/osfmk/kern/sweet_usb_log.c b/osfmk/kern/sweet_usb_log.c
+--- a/osfmk/kern/sweet_usb_log.c
++++ b/osfmk/kern/sweet_usb_log.c
+@@ -243,7 +243,7 @@
+ 
+ 	for (;;) {
+ 		{
+-			uint32_t con_head = sweet_con_head;
++			uint32_t con_head = __atomic_load_n(&sweet_con_head, __ATOMIC_ACQUIRE);
+ 			while (budget > 0 && sweet_con_sent < con_head) {
+ 				unsigned char cons_buf[SWEET_USB_CHUNK] __attribute__((aligned(4)));
+ 				uint32_t made = 0;
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -2599,6 +2599,62 @@
+ 	return internal_io_service_match_property_table(service, matching, matchingCnt, matches);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* Report only display-related matching. Never log the serialized query. */
++static bool
++sweet_has_part(const char *text, const char *part)
++{
++	size_t n = strlen(part);
++	for (; *text; ++text) {
++		if (strncmp(text, part, n) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static void
++sweet_match_event(OSDictionary *dict, bool multiple, bool returned)
++{
++	OSString *key = OSDynamicCast(OSString, dict->getObject("IOProviderClass"));
++	if (!key) {
++		key = OSDynamicCast(OSString, dict->getObject("IONameMatch"));
++	}
++	if (!key) {
++		return;
++	}
++	const char *cls = key->getCStringNoCopy();
++	if (!cls || (!sweet_has_part(cls, "Framebuffer") && !sweet_has_part(cls, "CLCD") &&
++	    !sweet_has_part(cls, "Display") && !sweet_has_part(cls, "Surface") && !sweet_has_part(cls, "IOMFB") &&
++	    !sweet_has_part(cls, "Accelerator"))) {
++		return;
++	}
++	static unsigned matches;
++	if (__atomic_fetch_add(&matches, 1u, __ATOMIC_RELAXED) < 64u) {
++		char procname[32] = {};
++		proc_selfname(procname, sizeof(procname));
++		IOLog("SWEET MATCH %s pid=%d class=%.64s %s=%d\n", procname, proc_selfpid(),
++		    cls, multiple ? "iterator" : "service", returned);
++	}
++}
++
++static void
++sweet_property_event(IORegistryEntry *entry, const char *key, IOReturn result)
++{
++	const char *cls = entry->getMetaClass()->getClassName();
++	if (strcmp(cls, "AppleCLCD") && strcmp(cls, "IOCoreSurfaceRoot")) {
++		return;
++	}
++	static unsigned properties;
++	if (__atomic_fetch_add(&properties, 1u, __ATOMIC_RELAXED) < 64u) {
++		char procname[32] = {};
++		proc_selfname(procname, sizeof(procname));
++		IOLog("SWEET PROP %s pid=%d class=%s key=%.64s ret=0x%x\n",
++		    procname, proc_selfpid(), cls, key, result);
++	}
++}
++#endif
++
+ static kern_return_t
+ internal_io_service_get_matching_services(
+ 	mach_port_t main_port,
+@@ -2620,6 +2676,9 @@
+ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
+ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+ 		*existing = IOUserIterator::withIterator(IOService::getMatchingServices( dict ));
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_match_event(dict, true, *existing != NULL);
++#endif
+ 		kr = kIOReturnSuccess;
+ 	} else {
+ 		kr = kIOReturnBadArgument;
+@@ -2703,6 +2762,9 @@
+ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
+ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+ 		*service = IOService::copyMatchingService( dict );
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_match_event(dict, false, *service != NULL);
++#endif
+ 		kr = *service ? kIOReturnSuccess : kIOReturnNotFound;
+ 	} else {
+ 		kr = kIOReturnBadArgument;
+@@ -3863,6 +3925,9 @@
+ 
+ #if CONFIG_MACF
+ 	if (0 != mac_iokit_check_get_property(kauth_cred_get(), entry, property_name)) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_property_event(entry, property_name, kIOReturnNotPermitted);
++#endif
+ 		return kIOReturnNotPermitted;
+ 	}
+ #endif
+@@ -3906,6 +3971,9 @@
+ 
+ 	sym->release();
+ 	if (!obj) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_property_event(entry, property_name, err);
++#endif
+ 		return err;
+ 	}
+ 
+@@ -3939,7 +4007,9 @@
+ 
+ 	s->release();
+ 	obj->release();
+-
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_property_event(entry, property_name, err);
++#endif
+ 	return err;
+ }
+ 
